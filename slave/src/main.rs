@@ -38,7 +38,6 @@ async fn register_loop(
         .timeout(Duration::from_secs(3)).build().unwrap();
     let mut attempt = 0u32;
     let mut last_success = std::time::Instant::now();
-    let mut synced = false;
 
     loop {
         attempt += 1;
@@ -57,22 +56,46 @@ async fn register_loop(
 
         match r {
             Ok(resp) if resp.status().is_success() => {
-                if !synced {
-                    if let Ok(v) = resp.json::<serde_json::Value>().await {
-                        let want_exam = v["exam"].as_bool().unwrap_or(false);
-                        let want_mon = v["monitor"].as_bool().unwrap_or(false);
-                        *en.lock().unwrap() = want_mon;
-                        let cur_exam = *exam.lock().unwrap();
-                        if cur_exam != want_exam {
-                            let cx = SlaveCommand {
-                                action: if want_exam { "exam_on".into() } else { "exam_off".into() },
-                                program: None, value: None,
-                            };
-                            let (w2, e2, x2) = (wl.clone(), en.clone(), exam.clone());
-                            let _ = tokio::task::spawn_blocking(move || apply_command(&cx, &w2, &e2, &x2)).await;
+                // Har safar (30s) master holati bilan tenglashtiramiz:
+                // o'chiq paytda o'tkazib yuborilgan buyruqlar shu yo'l bilan yetib keladi.
+                if let Ok(v) = resp.json::<serde_json::Value>().await {
+                    let want_exam = v["exam"].as_bool().unwrap_or(false);
+                    let want_mon = v["monitor"].as_bool().unwrap_or(false);
+
+                    let mon_changed = {
+                        let mut e = en.lock().unwrap();
+                        let changed = *e != want_mon;
+                        *e = want_mon;
+                        changed
+                    };
+                    if mon_changed {
+                        write_log(&format!("SYNC: monitor={}", want_mon));
+                    }
+
+                    let cur_exam = *exam.lock().unwrap();
+                    if cur_exam != want_exam {
+                        let cx = SlaveCommand {
+                            action: if want_exam { "exam_on".into() } else { "exam_off".into() },
+                            program: None, value: None,
+                        };
+                        let (w2, e2, x2) = (wl.clone(), en.clone(), exam.clone());
+                        let _ = tokio::task::spawn_blocking(move || apply_command(&cx, &w2, &e2, &x2)).await;
+                        write_log(&format!("SYNC: exam={}", want_exam));
+                    }
+
+                    // Eski master "whitelist" yubormaydi — unda tegmaymiz
+                    if let Some(arr) = v["whitelist"].as_array() {
+                        let mut wanted: HashSet<String> = system_processes().iter()
+                            .map(|s| s.to_string()).collect();
+                        for x in arr {
+                            if let Some(s) = x.as_str() { wanted.insert(s.to_lowercase()); }
                         }
-                        synced = true;
-                        write_log(&format!("Holat master'dan olindi: exam={}, monitor={}", want_exam, want_mon));
+                        let mut w = wl.lock().unwrap();
+                        if *w != wanted {
+                            *w = wanted;
+                            save_whitelist(&w);
+                            write_log(&format!("SYNC: ruxsatlar yangilandi ({} ta dastur)", arr.len()));
+                        }
                     }
                 }
                 if last_success.elapsed() > Duration::from_secs(60) {
@@ -81,7 +104,6 @@ async fn register_loop(
                 last_success = std::time::Instant::now();
             }
             _ => {
-                synced = false;
                 if attempt % 6 == 0 {
                     write_log(&format!("Master unreachable, retry #{}", attempt));
                 }
@@ -270,8 +292,7 @@ write_log(&format!("HTTP server on {}", MASTER_PORT));
         std::process::exit(0);
     }
 
-    let _ = fs::create_dir_all(install_dir());
-    let _ = fs::copy(&exe, &target);
+    install_copy(&exe, &target, "Slave.exe");
 
     if let Ok(cwd) = std::env::current_dir() {
         let e = cwd.join(".env");

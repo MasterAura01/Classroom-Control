@@ -231,11 +231,14 @@ pub fn system_processes() -> Vec<&'static str> {
         "textinputhost.exe","applicationframehost.exe",
         "dllhost.exe","msmpeng.exe","securityhealthservice.exe",
         "nissrv.exe","registry","memory compression",
-        "audiodg.exe","spoolsv.exe","taskmgr.exe",
+        "audiodg.exe","spoolsv.exe",
         "wudfhost.exe","wmiprvse.exe","useroobebroker.exe",
         "logonui.exe","userinit.exe","backgroundtaskhost.exe",
         "master.exe","slave.exe","slave_new.exe",
-        "powershell.exe","cmd.exe","reg.exe","schtasks.exe",
+        // powershell.exe / cmd.exe / taskmgr.exe bu yerda YO'Q: o'quvchi ular orqali
+        // nazoratni aylanib o'tardi. Dasturning o'zi chaqirganlari "bola jarayon"
+        // sifatida monitor_processes da baribir o'tkazib yuboriladi.
+        "reg.exe","schtasks.exe",
         "taskkill.exe","shutdown.exe","msg.exe","ipconfig.exe",
         "powercfg.exe","nircmd.exe","getmac.exe","where.exe",
         "securityhealthsystray.exe","searchindexer.exe",
@@ -279,23 +282,58 @@ pub fn save_state(s: &PersistentState) {
         let _ = fs::write(state_path(), json);
     }
 }
+/// Xuddi shu joydan (install_dir) ishlayotgan BOSHQA nusxa bormi?
+/// O'zimizni (PID) va boshqa papkadan ishlayotgan o'rnatuvchini hisobga olmaymiz.
 pub fn is_another_instance(exe_name: &str) -> bool {
-    let output = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("IMAGENAME eq {}", exe_name), "/FO", "CSV", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    match output {
-        Ok(o) => {
-            let s = String::from_utf8_lossy(&o.stdout);
-            let target = exe_name.to_lowercase();
-            s.lines()
-                .filter(|l| {
-                    let ll = l.to_lowercase();
-                    !ll.trim().is_empty() && ll.contains(&target)
-                })
-                .count() > 1
+    let me = sysinfo::get_current_pid().ok();
+    let my_path = std::env::current_exe().ok()
+        .map(|p| p.to_string_lossy().to_lowercase());
+    let target = exe_name.to_lowercase();
+    let mut sys = System::new();
+    sys.refresh_processes();
+    sys.processes().iter().any(|(pid, p)| {
+        if Some(*pid) == me { return false; }
+        if p.name().to_lowercase() != target { return false; }
+        match (&my_path, p.exe()) {
+            (Some(mp), Some(pe)) => pe.to_string_lossy().to_lowercase() == *mp,
+            _ => true, // yo'lni o'qib bo'lmadi — ehtiyot uchun "bor" deymiz
         }
-        Err(_) => false,
+    })
+}
+
+/// O'rnatish: eski ishlab turgan nusxani to'xtatib, faylni ustiga yozish.
+/// Muvaffaqiyatsiz bo'lsa log + ekranga xabar.
+pub fn install_copy(exe: &std::path::Path, target: &std::path::Path, exe_name: &str) -> bool {
+    let _ = fs::create_dir_all(install_dir());
+    let my_pid = std::process::id();
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", exe_name, "/FI", &format!("PID ne {}", my_pid)])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    let mut last_err = String::new();
+    for _ in 0..10 {
+        match fs::copy(exe, target) {
+            Ok(_) => {
+                write_log(&format!("O'rnatildi: {} -> {}", exe.display(), target.display()));
+                return true;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
     }
+    write_log(&format!("XATO: {} yangilanmadi: {}", target.display(), last_err));
+    let text: Vec<u16> = format!(
+        "{} yangilanmadi — eski nusxa band.\n\nKompyuterni qayta yoqing va dasturni yana ishga tushiring.\n\n{}",
+        exe_name, last_err)
+        .encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "Classroom Control".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(HWND(0 as _), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
+    }
+    false
 }
 pub fn save_whitelist(set: &HashSet<String>) {
     let sys: HashSet<&str> = system_processes().into_iter().collect();
@@ -1093,16 +1131,25 @@ pub fn enable_sleep() -> Result<String, String> {
 // =============================================
 // MONITOR (500ms, path bilan)
 // =============================================
-fn is_system_exe(path: &str) -> bool {
-    let exes = [
-        "\\svchost.exe", "\\conhost.exe", "\\csrss.exe",
-        "\\winlogon.exe", "\\services.exe", "\\lsass.exe",
-        "\\smss.exe", "\\wininit.exe", "\\dwm.exe",
-        "\\fontdrvhost.exe", "\\taskhostw.exe", "\\sihost.exe",
-        "\\ctfmon.exe", "\\rundll32.exe", "\\dllhost.exe",
-        "\\explorer.exe", "\\taskmgr.exe", "\\userinit.exe",
-    ];
-    exes.iter().any(|e| path.ends_with(e))
+/// O'quvchi nazoratni aylanib o'tishi mumkin bo'lgan Windows vositalari —
+/// ular C:\Windows ichida bo'lsa ham ruxsatsiz yopiladi.
+const BYPASS_TOOLS: &[&str] = &[
+    "cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe",
+    "taskmgr.exe", "regedit.exe", "mmc.exe", "msconfig.exe",
+    "wscript.exe", "cscript.exe", "mshta.exe", "resmon.exe",
+];
+
+/// Windows'ning o'z jarayonimi? (yopib bo'lmaydi — tovush/Wi-Fi paneli, Start, drayverlar...)
+/// `controllable` — o'qituvchi botdan boshqaradigan dasturlar (notepad, mspaint, calc...):
+/// ular C:\Windows ichida bo'lsa ham nazorat qilinadi.
+fn is_system_exe(path: &str, name: &str, controllable: &HashSet<String>) -> bool {
+    // Yo'lni o'qib bo'lmadi = boshqa sessiya / tizim xizmati; tegmaymiz
+    if path.is_empty() { return true; }
+    if controllable.contains(name) || BYPASS_TOOLS.contains(&name) { return false; }
+    path.starts_with("c:\\windows\\")                       // System32, SystemApps, DriverStore...
+        || path.contains("\\windowsapps\\microsoftwindows.")   // Win11 Widgets, Start qismlari
+        || path.contains("\\microsoft\\edgewebview\\")          // Start/Widgets ichidagi WebView2
+        || path.contains("\\common files\\microsoft shared\\")
 }
 
 const BLOCKED_PATTERNS: &[&str] = &[
@@ -1128,9 +1175,16 @@ fn is_descendant_of(sys: &System, p: &sysinfo::Process, me: sysinfo::Pid) -> boo
 pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bool>>) {
     let mut sys = System::new_all();
     let me = sysinfo::get_current_pid().ok();
+    let mut controllable: HashSet<String> = load_program_list().into_iter().collect();
+    let mut tick: u32 = 0;
     loop {
         sleep(Duration::from_millis(500)).await;
         if !*en.lock().unwrap() { continue; }
+        // Dasturlar ro'yxatini ~30 soniyada bir yangilaymiz
+        tick = tick.wrapping_add(1);
+        if tick % 60 == 0 {
+            controllable = load_program_list().into_iter().collect();
+        }
         sys.refresh_processes();
         let w = wl.lock().unwrap().clone();
 
@@ -1141,7 +1195,7 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
             if name == "slave.exe" || name == "master.exe" { continue; }
             if let Some(me) = me { if is_descendant_of(&sys, p, me) { continue; } }
             if w.contains(&name) { continue; }
-            if is_system_exe(&path) { continue; }
+            if is_system_exe(&path, &name, &controllable) { continue; }
 
             if BLOCKED_PATTERNS.iter().any(|b| name.contains(b)) {
                 let _ = p.kill_with(sysinfo::Signal::Kill);

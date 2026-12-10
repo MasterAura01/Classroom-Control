@@ -28,13 +28,24 @@ struct Config {
 }
 
 fn load_config() -> Config {
+    // Master o'z IP manzilini o'zi aniqlaydi (router boshqa IP bersa ham ishlasin).
+    // Aniqlab bo'lmasa — secrets.rs dagi DEFAULT_MASTER_IP.
+    let my_ip = local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| DEFAULT_MASTER_IP.to_string());
+    if my_ip != DEFAULT_MASTER_IP {
+        write_log(&format!("Master IP: {} (secrets.rs dagi {} emas)", my_ip, DEFAULT_MASTER_IP));
+    }
     Config {
         admin_ids: DEFAULT_ADMIN_IDS.to_vec(),
         chat_id: DEFAULT_CHAT_ID,
-        master_ip: DEFAULT_MASTER_IP.into(),
+        master_ip: my_ip.clone(),
         http_secret: DEFAULT_HTTP_SECRET.into(),
-        subnet: DEFAULT_SUBNET.into(),
-        self_ip: DEFAULT_MASTER_IP.into(),
+        // Tarmoq qismi ham o'z IP'dan: "192.168.1.25" -> "192.168.1."
+        subnet: my_ip.rsplit_once('.')
+            .map(|(net, _)| format!("{}.", net))
+            .unwrap_or_else(|| DEFAULT_SUBNET.to_string()),
+        self_ip: my_ip,
         self_apply_destructive: true,
     }
 }
@@ -486,12 +497,13 @@ async fn start_http(
     let mm1 = mac_map.clone();
     let en_r1 = en.clone();
     let ex_r1 = exam.clone();
+    let wl_r1 = wl.clone();
     let register = warp::post()
         .and(warp::path("register"))
         .and(warp::header::optional::<String>("X-Secret"))
         .and(warp::body::json())
-        .and(warp::any().map(move || (s1.clone(), sec_reg.clone(), mm1.clone(), en_r1.clone(), ex_r1.clone())))
-        .and_then(|hdr: Option<String>, b: serde_json::Value, (s, sec, macs, en_r, ex_r): (SlaveList, String, Arc<Mutex<HashMap<String, String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>)| async move {
+        .and(warp::any().map(move || (s1.clone(), sec_reg.clone(), mm1.clone(), en_r1.clone(), ex_r1.clone(), wl_r1.clone())))
+        .and_then(|hdr: Option<String>, b: serde_json::Value, (s, sec, macs, en_r, ex_r, wl_r): (SlaveList, String, Arc<Mutex<HashMap<String, String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, Arc<Mutex<HashSet<String>>>)| async move {
             if hdr.as_deref() != Some(&sec) {
                 return Err(warp::reject::custom(Unauthorized));
             }
@@ -517,10 +529,21 @@ async fn start_http(
                     write_log(&format!("Registered: {} (mac={})", ip, mac));
                 }
             }
+            // Ruxsat berilgan dasturlar (tizim jarayonlarisiz) — slave o'zinikini shunga tenglashtiradi
+            let allowed: Vec<String> = {
+                let sys = system_processes();
+                let w = wl_r.lock().unwrap();
+                let mut v: Vec<String> = w.iter()
+                    .filter(|n| !sys.contains(&n.as_str()))
+                    .cloned().collect();
+                v.sort();
+                v
+            };
             let st_json = serde_json::json!({
                 "ok": true,
                 "exam": *ex_r.lock().unwrap(),
                 "monitor": *en_r.lock().unwrap(),
+                "whitelist": allowed,
             });
             Ok::<_, warp::Rejection>(warp::reply::json(&st_json))
         });
@@ -1093,11 +1116,19 @@ async fn handle_callback(
             };
             broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
             apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
-            let kb = {
+            let progs = load_program_list();
+            let (kb, allowed_n) = {
                 let w = wl.lock().unwrap();
-                programs_keyboard(&load_program_list(), &w, new_state, *exam.lock().unwrap())
+                let n = progs.iter().filter(|p| w.contains(*p)).count();
+                (programs_keyboard(&progs, &w, new_state, *exam.lock().unwrap()), n)
             };
             let _ = bot.edit_message_reply_markup(chat_id, msg_id).reply_markup(kb).await;
+            if new_state && allowed_n == 0 {
+                let _ = bot.send_message(chat_id,
+                    "⚠️ Nazorat yoqildi, lekin birorta dasturga ruxsat berilmagan.\n\
+                    Barcha kompyuterlarda (master ham) ochiq dasturlar yopiladi.\n\n\
+                    📋 Dasturlar menyusida keraklilariga ✅ bering.").await;
+            }
             return Ok(());
         }
         "menu:programs" => {
@@ -1624,8 +1655,7 @@ async fn main() {
             .creation_flags(CREATE_NO_WINDOW).spawn();
         std::process::exit(0);
     }
-    let _ = fs::create_dir_all(install_dir());
-    let _ = fs::copy(&exe, &target);
+    install_copy(&exe, &target, "Master.exe");
 
     if let Ok(cwd) = std::env::current_dir() {
         let e = cwd.join(".env");
