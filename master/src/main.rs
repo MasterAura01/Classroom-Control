@@ -514,7 +514,7 @@ fn uninstall_confirm_keyboard(action: &str) -> InlineKeyboardMarkup {
 fn uninstall_slave_list_keyboard(slaves: &HashMap<String, bool>, master_ip: &str) -> InlineKeyboardMarkup {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    let mut ips: Vec<&String> = slaves.keys().collect();
+    let mut ips: Vec<&String> = slaves.keys().filter(|ip| ip.as_str() != master_ip).collect();
     ips.sort();
     for ip in ips {
         row.push(InlineKeyboardButton::callback(
@@ -631,28 +631,10 @@ async fn start_http(
             Ok::<_, warp::Rejection>(warp::reply::json(&st_json))
         });
 
-    let w2 = wl.clone(); let e2 = en.clone(); let ex2 = exam.clone();
-    let sec_cmd = secret.clone();
-    let cmd = warp::post()
-        .and(warp::path("command"))
-        .and(warp::header::optional::<String>("X-Secret"))
-        .and(warp::body::json())
-        .and(warp::any().map(move || (w2.clone(), e2.clone(), ex2.clone(), sec_cmd.clone(), allow_destructive)))
-        .and_then(|hdr: Option<String>, c: SlaveCommand, (w,e,x,sec,allow): (Arc<Mutex<HashSet<String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, String, bool)| async move {
-            if hdr.as_deref() != Some(&sec) {
-                return Err(warp::reject::custom(Unauthorized));
-            }
-            let is_destr = matches!(c.action.as_str(),
-                "shutdown" | "restart" |
-                "full_reset_on" | "full_reset_off" | "full_reset_now");
-            if is_destr && !allow {
-                write_log(&format!("SKIP self-destructive: {}", c.action));
-                return Ok(warp::reply::json(&"skipped"));
-            }
-            let (w2, e2, x2, c2) = (w.clone(), e.clone(), x.clone(), c.clone());
-            let _ = tokio::task::spawn_blocking(move || apply_command(&c2, &w2, &e2, &x2));
-            Ok::<_, warp::Rejection>(warp::reply::json(&"ok"))
-        });
+    // Master tarmoqdan buyruq QABUL QILMAYDI: u faqat bot va boshqaruv oynasi orqali
+    // boshqariladi. (Aks holda "barcha slave'larni o'chirish" masterni ham o'chirardi,
+    // Slave.exe ichidagi kalitni topgan o'quvchi esa master'ga buyruq bera olardi.)
+    let _ = allow_destructive;
 
     let sec_ping = secret.clone();
     let ping = warp::get()
@@ -666,7 +648,7 @@ async fn start_http(
             Ok::<_, warp::Rejection>(warp::reply::with_status("pong", warp::http::StatusCode::OK))
         });
 
-    warp::serve(register.or(cmd).or(ping).or(panel::routes(st)))
+    warp::serve(register.or(ping).or(panel::routes(st)))
         .run(([0,0,0,0], MASTER_PORT)).await;
 }
 
@@ -918,7 +900,8 @@ if fname == "slave.exe" {
                                 _ => actual_hash,
                             };
 
-                            let ips: Vec<String> = slaves.lock().unwrap().keys().cloned().collect();
+                            let ips: Vec<String> = slaves.lock().unwrap().keys()
+                                .filter(|ip| **ip != config.self_ip).cloned().collect();
                             let _ = bot.send_message(cid,
                                 format!("📤 {} qulga yuborilmoqda...\n🔐 Hash: {}", ips.len(), &hash_to_use[..16])).await;
 
@@ -1047,6 +1030,7 @@ if fname == "slave.exe" {
                 *vol_state.lock().unwrap() = 100;
                 SlaveCommand { action: "unmute".into(), program: None, value: None }
             } else if let Ok(v) = parts[1].parse::<u64>() {
+                let v = v.min(100);
                 *vol_state.lock().unwrap() = v as u8;
                 SlaveCommand { action: "volume".into(), program: None, value: Some(v) }
             } else { return Ok(()); };
@@ -1395,7 +1379,7 @@ let progs = load_program_list();
 
         if target == "all_slaves" {
             let cmd = SlaveCommand { action: "uninstall".into(), program: None, value: None };
-            broadcast(&cmd, &slaves, &config.http_secret, None).await;
+            broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
             let _ = bot.edit_message_text(chat_id, msg_id,
                 "🗑️ Barcha Slavelar o'chirilmoqda...")
                 .reply_markup(menu_programs_kb()).await;
@@ -1404,6 +1388,7 @@ let progs = load_program_list();
 
         if target.starts_with("slave_") {
             let ip = &target["slave_".len()..];
+            if ip == config.self_ip { return Ok(()); } // master bu yerdan o'chirilmaydi
             let cmd = SlaveCommand { action: "uninstall".into(), program: None, value: None };
             let _ = reqwest::Client::new()
                 .post(format!("http://{}:{}/command", ip, MASTER_PORT))

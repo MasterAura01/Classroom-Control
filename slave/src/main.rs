@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::collections::HashSet;
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -9,20 +9,12 @@ use shared::*;
 use tokio::time::{sleep, Duration};
 use sha2::{Sha256, Digest};
 
-static DOTENV_LOADED: OnceLock<()> = OnceLock::new();
-
-fn ensure_dotenv() {
-    DOTENV_LOADED.get_or_init(|| {
-        dotenvy::from_path(install_dir().join(".env")).ok();
-    });
-}
-
 fn get_secret() -> String {
     DEFAULT_HTTP_SECRET.to_string()
 }
 
 async fn get_master_ip() -> String {
-    if let Some(ip) = discover_master_ip().await {
+    if let Some(ip) = discover_master_ip(5).await {
         write_log(&format!("Discovery: MASTER_IP={}", ip));
         return ip;
     }
@@ -31,13 +23,14 @@ async fn get_master_ip() -> String {
 }
 
 async fn register_loop(
-    my_ip: String, mac: String, hostname: String, master_ip: String, secret: String,
+    my_ip: String, mac: String, hostname: String, mut master_ip: String, secret: String,
     wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bool>>, exam: Arc<Mutex<bool>>,
 ) {
     let cl = reqwest::Client::builder()
         .timeout(Duration::from_secs(3)).build().unwrap();
     let mut attempt = 0u32;
     let mut last_success = std::time::Instant::now();
+    let mut fails = 0u32;
 
     loop {
         attempt += 1;
@@ -103,14 +96,28 @@ async fn register_loop(
                 if attempt % 20 == 1 && exe_block_enabled() {
                     let _ = tokio::task::spawn_blocking(|| { let _ = block_exe_installers(); }).await;
                 }
+                fails = 0;
                 if last_success.elapsed() > Duration::from_secs(60) {
                     write_log(&format!("Re-registered mac={} ip={} (attempt {})", mac, current_ip, attempt));
                 }
                 last_success = std::time::Instant::now();
             }
             _ => {
+                fails += 1;
                 if attempt % 6 == 0 {
                     write_log(&format!("Master unreachable, retry #{}", attempt));
+                }
+                // 2 marta javob bo'lmasa — master IP o'zgargan yoki master keyin yoqilgan:
+                // e'lonni qayta tinglaymiz (master har 30s e'lon qiladi)
+                if fails >= 2 {
+                    if let Some(ip) = discover_master_ip(35).await {
+                        if ip != master_ip {
+                            write_log(&format!("Discovery: yangi MASTER_IP={} (eski {})", ip, master_ip));
+                            master_ip = ip;
+                        }
+                        fails = 0;
+                        continue; // darhol ro'yxatdan o'tamiz
+                    }
                 }
             }
         }
@@ -187,7 +194,9 @@ async fn main() {
         let wl = Arc::new(Mutex::new(load_whitelist()));
         tokio::task::spawn_blocking(|| { let _ = refresh_program_list(); });
         let en = Arc::new(Mutex::new(false));
-        let exam = Arc::new(Mutex::new(false));
+        // Kompyuter imtihon paytida o'chirilgan bo'lsa, bloklar hali turibdi —
+        // master bilan tenglashganda kerak bo'lsa olib tashlanadi
+        let exam = Arc::new(Mutex::new(exam_artifacts_present()));
 
         if let Ok(ip) = local_ip_address::local_ip() {
             let my_ip = ip.to_string();

@@ -24,6 +24,7 @@ use windows::Win32::System::Threading::{
     GetCurrentThreadId,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::StationsAndDesktops::{
     OpenInputDesktop, CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
 };
@@ -56,7 +57,8 @@ pub fn broadcast_master_ip() -> Result<String, String> {
     Ok(my_ip)
 }
 
-pub async fn discover_master_ip() -> Option<String> {
+/// Master har 30 soniyada e'lon qiladi — shuning uchun `secs` 35 bo'lsa, albatta eshitiladi.
+pub async fn discover_master_ip(secs: u64) -> Option<String> {
     use tokio::net::UdpSocket;
     use tokio::time::{timeout, Duration};
 
@@ -69,7 +71,7 @@ pub async fn discover_master_ip() -> Option<String> {
     };
 
     let mut buf = [0u8; 256];
-    let result = timeout(Duration::from_secs(5), socket.recv_from(&mut buf)).await;
+    let result = timeout(Duration::from_secs(secs), socket.recv_from(&mut buf)).await;
 
     match result {
         Ok(Ok((n, _))) => {
@@ -79,7 +81,7 @@ pub async fn discover_master_ip() -> Option<String> {
             }
         }
         Ok(Err(e)) => write_log(&format!("Discovery recv xato: {}", e)),
-        Err(_) => write_log("Discovery timeout (5s)"),
+        Err(_) => write_log(&format!("Discovery timeout ({}s)", secs)),
     }
     None
 }
@@ -764,6 +766,8 @@ pub fn perform_full_reset() {
     let _ = std::process::Command::new("ipconfig")
         .arg("/flushdns")
         .creation_flags(CREATE_NO_WINDOW).output();
+    // Imtihon brauzer bloklari ham (aks holda AI bloki imtihondan keyin ham qolib ketardi)
+    remove_exam_browser_policies();
 
     // 5. Clipboard tozalash
     let _ = std::process::Command::new("powershell")
@@ -1114,6 +1118,7 @@ const BROWSER_POLICY_ROOTS: &[&str] = &[
     "HKLM\\SOFTWARE\\Policies\\Google\\Chrome",
     "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge",
     "HKLM\\SOFTWARE\\Policies\\YandexBrowser",
+    "HKLM\\SOFTWARE\\Policies\\BraveSoftware\\Brave",
 ];
 
 /// (qaysi brauzer — kalit nomida bo'lishi kerak, nom, turi, qiymat)
@@ -1123,6 +1128,7 @@ const EXAM_POLICY_VALUES: &[(&str, &str, &str, &str)] = &[
     ("Google", "GeminiSettings", "REG_DWORD", "1"),         // "Спросить Gemini"
     ("Edge", "HubsSidebarEnabled", "REG_DWORD", "0"),       // Copilot yon paneli
     ("Edge", "Microsoft365CopilotChatIconEnabled", "REG_DWORD", "0"),
+    ("Brave", "BraveAIChatEnabled", "REG_DWORD", "0"),       // Brave Leo
     ("", "DnsOverHttpsMode", "REG_SZ", "off"),
 ];
 
@@ -1148,11 +1154,55 @@ fn parse_reg_line(line: &str) -> Option<(String, String, String)> {
     Some((name, ty, data))
 }
 
-fn reg_get(key: &str, name: &str) -> Option<(String, String)> {
-    let out = reg_run(&["query", key, "/v", name])?;
-    out.lines().filter_map(parse_reg_line)
-        .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
-        .map(|(_, t, d)| (t, d))
+/// "HKLM\..." -> "HKEY_LOCAL_MACHINE\..." (.reg fayl uchun)
+fn reg_long_root(key: &str) -> String {
+    match key.strip_prefix("HKLM\\") {
+        Some(rest) => format!("HKEY_LOCAL_MACHINE\\{}", rest),
+        None => key.to_string(),
+    }
+}
+
+fn reg_file_value(ty: &str, data: &str) -> Option<String> {
+    match ty {
+        "REG_DWORD" => data.parse::<u32>().ok().map(|v| format!("dword:{:08x}", v)),
+        "REG_SZ" => Some(format!("\"{}\"", data.replace('\\', "\\\\").replace('"', "\\\""))),
+        _ => None,
+    }
+}
+
+/// Bir nechta o'zgarishni bitta `reg import` bilan yozish (yuzlab reg.exe o'rniga — tez)
+/// sections: (kalit, [(nom, qiymat yoki None = o'chirish)])
+fn reg_import(sections: &[(String, Vec<(String, Option<String>)>)]) -> bool {
+    let mut text = String::from("Windows Registry Editor Version 5.00\r\n");
+    for (key, vals) in sections {
+        if vals.is_empty() { continue; }
+        text.push_str(&format!("\r\n[{}]\r\n", reg_long_root(key)));
+        for (name, val) in vals {
+            match val {
+                Some(v) => text.push_str(&format!("\"{}\"={}\r\n", name, v)),
+                None => text.push_str(&format!("\"{}\"=-\r\n", name)),
+            }
+        }
+    }
+    let path = install_dir().join("exam_policies.reg");
+    let _ = fs::create_dir_all(install_dir());
+    // .reg fayl UTF-16LE + BOM bo'lishi kerak
+    let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for u in text.encode_utf16() { bytes.extend_from_slice(&u.to_le_bytes()); }
+    if fs::write(&path, bytes).is_err() { return false; }
+    let ok = std::process::Command::new("reg")
+        .args(["import", &path.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW).output()
+        .map(|o| o.status.success()).unwrap_or(false);
+    let _ = fs::remove_file(&path);
+    ok
+}
+
+/// Kalitdagi barcha qiymatlar: (nom, turi, qiymat)
+fn reg_values(key: &str) -> Vec<(String, String, String)> {
+    reg_run(&["query", key])
+        .map(|o| o.lines().filter_map(parse_reg_line).collect())
+        .unwrap_or_default()
 }
 
 pub fn apply_exam_browser_policies() {
@@ -1161,50 +1211,73 @@ pub fn apply_exam_browser_policies() {
     urls.extend(AI_URLS_EXTRA.iter().map(|s| s.to_string()));
 
     let mut rec: Vec<String> = Vec::new();
+    let mut sections: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
     for &root in BROWSER_POLICY_ROOTS {
         // 1) URLBlocklist — mavjud ro'yxat oxiriga qo'shamiz (1, 2, 3 ... ketma-ket bo'lishi shart)
         let list_key = format!("{}\\URLBlocklist", root);
-        let existing: Vec<(String, String, String)> = reg_run(&["query", &list_key])
-            .map(|o| o.lines().filter_map(parse_reg_line).collect())
-            .unwrap_or_default();
+        let existing = reg_values(&list_key);
         let mut n: u32 = existing.iter().filter_map(|(nm, _, _)| nm.parse::<u32>().ok()).max().unwrap_or(0);
+        let mut list_vals = Vec::new();
         for u in &urls {
             if existing.iter().any(|(_, _, d)| d.eq_ignore_ascii_case(u)) { continue; }
             n += 1;
-            let name = n.to_string();
-            if reg_run(&["add", &list_key, "/v", &name, "/t", "REG_SZ", "/d", u, "/f"]).is_some() {
-                rec.push(format!("L|{}|{}", list_key, name));
-            }
+            list_vals.push((n.to_string(), reg_file_value("REG_SZ", u)));
+            rec.push(format!("L|{}|{}", list_key, n));
         }
-        // 2) AI tugmalarini o'chirish
+        sections.push((list_key, list_vals));
+
+        // 2) AI tugmalarini o'chirish (oldingi qiymat eslab qolinadi)
+        let current = reg_values(root);
+        let mut vals = Vec::new();
         for &(filter, name, ty, data) in EXAM_POLICY_VALUES {
             if !root.contains(filter) { continue; }
-            let prev = reg_get(root, name).map(|(t, d)| format!("{}|{}", t, d)).unwrap_or_default();
-            if reg_run(&["add", root, "/v", name, "/t", ty, "/d", data, "/f"]).is_some() {
-                rec.push(format!("V|{}|{}|{}", root, name, prev));
-            }
+            let prev = current.iter().find(|(nm, _, _)| nm.eq_ignore_ascii_case(name))
+                .map(|(_, t, d)| format!("{}|{}", t, d)).unwrap_or_default();
+            vals.push((name.to_string(), reg_file_value(ty, data)));
+            rec.push(format!("V|{}|{}|{}", root, name, prev));
         }
+        sections.push((root.to_string(), vals));
     }
-    let _ = fs::write(exam_policy_record(), rec.join("\n"));
-    write_log(&format!("Brauzer siyosatlari: AI bloklandi ({} ta yozuv)", rec.len()));
+    if reg_import(&sections) {
+        let _ = fs::write(exam_policy_record(), rec.join("\n"));
+        write_log(&format!("Brauzer siyosatlari: AI bloklandi ({} ta yozuv)", rec.len()));
+    } else {
+        write_log("XATO: brauzer siyosatlari yozilmadi (reg import)");
+    }
 }
 
 pub fn remove_exam_browser_policies() {
     let Ok(text) = fs::read_to_string(exam_policy_record()) else { return };
+    let mut sections: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
+    let mut add = |key: &str, name: &str, val: Option<String>| {
+        match sections.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => v.push((name.to_string(), val)),
+            None => sections.push((key.to_string(), vec![(name.to_string(), val)])),
+        }
+    };
     for line in text.lines() {
         let parts: Vec<&str> = line.splitn(5, '|').collect();
         match parts.as_slice() {
-            &["L", key, name] => { let _ = reg_run(&["delete", key, "/v", name, "/f"]); }
-            &["V", key, name, ty, data] if !ty.is_empty() => {
-                // oldin boshqa qiymat bor edi — qaytaramiz
-                let _ = reg_run(&["add", key, "/v", name, "/t", ty, "/d", data, "/f"]);
-            }
-            &["V", key, name, ..] => { let _ = reg_run(&["delete", key, "/v", name, "/f"]); }
+            &["L", key, name] => add(key, name, None),
+            // oldin boshqa qiymat bor edi — qaytaramiz; bo'lmasa o'chiramiz
+            &["V", key, name, ty, data] => add(key, name, reg_file_value(ty, data)),
+            &["V", key, name, ..] => add(key, name, None),
             _ => {}
         }
     }
-    let _ = fs::remove_file(exam_policy_record());
-    write_log("Brauzer siyosatlari: imtihon bloklari olib tashlandi");
+    if reg_import(&sections) {
+        let _ = fs::remove_file(exam_policy_record());
+        write_log("Brauzer siyosatlari: imtihon bloklari olib tashlandi");
+    } else {
+        write_log("XATO: brauzer siyosatlari olib tashlanmadi (reg import)");
+    }
+}
+
+/// Imtihon bloklari hozir qo'yilganmi (kompyuter imtihon paytida o'chirilgan bo'lishi mumkin)
+pub fn exam_artifacts_present() -> bool {
+    exam_policy_record().exists()
+        || fs::read_to_string("C:\\Windows\\System32\\drivers\\etc\\hosts")
+            .map(|h| h.contains("Classroom Control")).unwrap_or(false)
 }
 
 pub fn kill_ai_processes() {
@@ -1257,9 +1330,10 @@ pub async fn exam_monitor(enabled: Arc<Mutex<bool>>) {
         "rundll32.exe", "smss.exe", "taskmgr.exe", "userinit.exe",
     ];
     
+    // Faqat AI'si siyosat bilan o'chiriladigan brauzerlar (Chrome, Edge, Brave).
+    // Firefox/Opera/Vivaldi'da Google "Режим ИИ" ni yopib bo'lmaydi — imtihonda ular yig'iladi.
     let allowed = vec![
-        "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
-        "brave.exe", "vivaldi.exe",
+        "chrome.exe", "msedge.exe", "brave.exe",
         "slave.exe", "master.exe",
         "winword.exe", "excel.exe", "powerpnt.exe",
     ];
@@ -1413,6 +1487,13 @@ fn is_panel_window(sys: &System, p: &sysinfo::Process) -> bool {
     false
 }
 
+/// Jarayon qaysi Windows sessiyasida (0 — xizmatlar, 1+ — foydalanuvchi)
+fn session_of(pid: u32) -> Option<u32> {
+    let mut s = 0u32;
+    unsafe { ProcessIdToSessionId(pid, &mut s).ok()?; }
+    Some(s)
+}
+
 fn is_descendant_of(sys: &System, p: &sysinfo::Process, me: sysinfo::Pid) -> bool {
     let mut cur = p.parent();
     for _ in 0..8 {
@@ -1441,7 +1522,7 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
         sys.refresh_processes();
         let w = wl.lock().unwrap().clone();
 
-        for (_pid, p) in sys.processes() {
+        for (pid, p) in sys.processes() {
             let name = p.name().to_lowercase();
             let path = p.exe().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
 
@@ -1450,15 +1531,15 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
             if w.contains(&name) { continue; }
             if is_system_exe(&path, &name, &controllable) { continue; }
             if name == "msedge.exe" && is_panel_window(&sys, p) { continue; }
+            // 0-sessiya = Windows xizmatlari (ovoz/video drayveri, antivirus, printer...).
+            // O'quvchi ularni ochmaydi — ularga tegilmaydi.
+            if session_of(usize::from(*pid) as u32) == Some(0) { continue; }
 
-            if BLOCKED_PATTERNS.iter().any(|b| name.contains(b)) {
-                let _ = p.kill_with(sysinfo::Signal::Kill);
-                write_log(&format!("BLOCKED PATTERN: {} | {}", name, path));
-                continue;
+            let killed = p.kill_with(sysinfo::Signal::Kill) == Some(true);
+            if killed {
+                let kind = if BLOCKED_PATTERNS.iter().any(|b| name.contains(b)) { "BLOCKED PATTERN" } else { "BLOCKED" };
+                write_log(&format!("{}: {} | {}", kind, name, path));
             }
-
-            let _ = p.kill_with(sysinfo::Signal::Kill);
-            write_log(&format!("BLOCKED: {} | {}", name, path));
         }
     }
 }
@@ -1709,8 +1790,10 @@ pub fn apply_command(
             save_whitelist(&w);
         },
         "denyall" => {
+            // Tizim jarayonlari ro'yxatda qolishi shart (aks holda Defender va b. yopishga urinadi)
+            let sys = system_processes();
             let mut w = wl.lock().unwrap();
-            w.clear();
+            w.retain(|n| sys.contains(&n.as_str()));
             save_whitelist(&w);
         },
         "on" => { *en.lock().unwrap() = true; },
