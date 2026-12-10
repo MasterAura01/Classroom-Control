@@ -300,6 +300,8 @@ pub fn is_another_instance(exe_name: &str) -> bool {
     sys.processes().iter().any(|(pid, p)| {
         if Some(*pid) == me { return false; }
         if p.name().to_lowercase() != target { return false; }
+        // Boshqaruv oynasini ochuvchi yordamchi jarayonlar (--panel) hisobga olinmaydi
+        if p.cmd().iter().any(|a| a.starts_with("--panel")) { return false; }
         match (&my_path, p.exe()) {
             (Some(mp), Some(pe)) => pe.to_string_lossy().to_lowercase() == *mp,
             _ => true, // yo'lni o'qib bo'lmadi — ehtiyot uchun "bor" deymiz
@@ -380,6 +382,16 @@ pub fn install_copy(exe: &std::path::Path, target: &std::path::Path, exe_name: &
     }
     false
 }
+/// Oddiy ogohlantirish oynasi (foydalanuvchiga xabar)
+pub fn message_box(text: &str) {
+    let t: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "Classroom Control".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(HWND(0 as _), PCWSTR(t.as_ptr()), PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
+    }
+}
+
 pub fn save_whitelist(set: &HashSet<String>) {
     let sys: HashSet<&str> = system_processes().into_iter().collect();
     let user: Vec<String> = set.iter().filter(|n| !sys.contains(n.as_str())).cloned().collect();
@@ -1263,6 +1275,21 @@ const BLOCKED_PATTERNS: &[&str] = &[
     "virtualbox", "vmware", "vmplayer",
 ];
 
+/// Master boshqaruv oynasi (alohida Edge profili "ClassroomControlPanel") — yopilmasin
+pub const PANEL_PROFILE_DIR: &str = "ClassroomControlPanel";
+
+fn is_panel_window(sys: &System, p: &sysinfo::Process) -> bool {
+    let marker = PANEL_PROFILE_DIR.to_lowercase();
+    let mut cur = Some(p);
+    for _ in 0..6 {
+        let Some(pp) = cur else { return false };
+        if pp.name().to_lowercase() != "msedge.exe" { return false; }
+        if pp.cmd().iter().any(|a| a.to_lowercase().contains(&marker)) { return true; }
+        cur = pp.parent().and_then(|pid| sys.process(pid));
+    }
+    false
+}
+
 fn is_descendant_of(sys: &System, p: &sysinfo::Process, me: sysinfo::Pid) -> bool {
     let mut cur = p.parent();
     for _ in 0..8 {
@@ -1299,6 +1326,7 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
             if let Some(me) = me { if is_descendant_of(&sys, p, me) { continue; } }
             if w.contains(&name) { continue; }
             if is_system_exe(&path, &name, &controllable) { continue; }
+            if name == "msedge.exe" && is_panel_window(&sys, p) { continue; }
 
             if BLOCKED_PATTERNS.iter().any(|b| name.contains(b)) {
                 let _ = p.kill_with(sysinfo::Signal::Kill);
@@ -1498,6 +1526,11 @@ pub fn uninstall_self() -> Result<String, String> {
 
     // 3b. Firewall qoidalarini olib tashlash
     remove_firewall();
+
+    // 3c. Start menyudagi "Classroom Control" yorlig'i (master)
+    if is_master {
+        let _ = fs::remove_file("C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Classroom Control.lnk");
+    }
 
     // 4. Hosts tozalash
     unblock_ai_sites();

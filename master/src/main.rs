@@ -13,6 +13,8 @@ use sha2::{Sha256, Digest};
 use tokio::io::AsyncWriteExt;
 use shared::*;
 
+mod panel;
+
 // =============================================
 // CONFIG
 // =============================================
@@ -568,6 +570,7 @@ async fn start_http(
     slaves: SlaveList,
     secret: String,
     allow_destructive: bool,
+    st: Arc<AppState>,
 ) {
     let mac_map: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
     let s1 = slaves.clone();
@@ -663,7 +666,7 @@ async fn start_http(
             Ok::<_, warp::Rejection>(warp::reply::with_status("pong", warp::http::StatusCode::OK))
         });
 
-    warp::serve(register.or(cmd).or(ping))
+    warp::serve(register.or(cmd).or(ping).or(panel::routes(st)))
         .run(([0,0,0,0], MASTER_PORT)).await;
 }
 
@@ -1687,11 +1690,29 @@ async fn main() {
     let exe = std::env::current_exe().unwrap_or_default();
     let target = install_dir().join("Master.exe");
 
+    // Boshqaruv oynasi: Start menyudagi "Classroom Control" yorlig'i (--panel)
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(|a| a.as_str()) {
+        Some("--panel") => {
+            let _ = tokio::task::spawn_blocking(panel::open_panel).await;
+            return;
+        }
+        Some("--panel-token") => {
+            // Admin ruxsati bilan ishga tushirilgan yordamchi
+            if let Some(out) = args.get(2).cloned() {
+                let _ = tokio::task::spawn_blocking(move || panel::export_token(&out)).await;
+            }
+            return;
+        }
+        _ => {}
+    }
+
     if exe == target {
         if is_another_instance("Master.exe") {
             write_log("Another Master.exe already running. Exiting.");
             return;
         }
+        panel::init_panel_token();
         unfreeze_on_start();
         // Firewall: kiruvchi ulanishlarga ruxsat (faqat mahalliy tarmoq)
         let _ = tokio::task::spawn_blocking(|| ensure_firewall("Master")).await;
@@ -1770,10 +1791,18 @@ async fn main() {
         let ex1=exam.clone();
         tokio::spawn(async move { exam_monitor(ex1).await });
 
+        // Umumiy holat — bot ham, boshqaruv oynasi ham shuni ishlatadi
+        let state = Arc::new(AppState {
+            wl: wl.clone(), en: en.clone(), exam: exam.clone(),
+            slaves: slaves.clone(), vol: vol_state.clone(),
+            sleep: sleep_state.clone(), config: config.clone(),
+        });
+
         let w2=wl.clone(); let e2=en.clone(); let ex2=exam.clone();
         let s2=slaves.clone(); let sec2 = config.http_secret.clone();
         let allow_destr = config.self_apply_destructive;
-        tokio::spawn(async move { start_http(w2, e2, ex2, s2, sec2, allow_destr).await });
+        let st_http = state.clone();
+        tokio::spawn(async move { start_http(w2, e2, ex2, s2, sec2, allow_destr, st_http).await });
 
         // Discovery: har 30s da broadcast
         tokio::spawn(async move {
@@ -1805,11 +1834,6 @@ async fn main() {
         });
 
         let bot = Bot::new(token);
-        let state = Arc::new(AppState {
-            wl: wl.clone(), en: en.clone(), exam: exam.clone(),
-            slaves: slaves.clone(), vol: vol_state.clone(),
-            sleep: sleep_state.clone(), config,
-        });
         let s1 = state.clone();
         let s2 = state.clone();
         let handler = dptree::entry()
@@ -1849,5 +1873,6 @@ async fn main() {
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
         .creation_flags(CREATE_NO_WINDOW).output();
     install_task("ClassroomMaster", &target);
+    panel::create_start_menu_shortcut(&target);
     std::process::exit(0);
 }

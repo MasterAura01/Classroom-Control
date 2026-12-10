@@ -1,0 +1,458 @@
+// =============================================
+// MASTER BOSHQARUV OYNASI (internetsiz, mahalliy)
+// =============================================
+// Oyna — Edge'ning "--app" rejimidagi sahifa: http://127.0.0.1:8080/panel
+// Himoya:
+//   1) API faqat shu kompyuterning o'zidan (127.0.0.1) qabul qilinadi;
+//   2) har so'rovda maxfiy token bo'lishi shart. Token master ishga tushganda
+//      yaratiladi va faqat administratorlar o'qiy oladigan faylga yoziladi —
+//      oynani ochish uchun Windows admin ruxsati (UAC) so'raladi.
+
+use super::*;
+use std::hash::{BuildHasher, Hasher};
+use std::net::SocketAddr;
+
+const PANEL_HTML: &str = include_str!("panel.html");
+const START_MENU_LNK: &str =
+    "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Classroom Control.lnk";
+
+static PANEL_TOKEN: OnceLock<String> = OnceLock::new();
+
+fn token_path() -> std::path::PathBuf { install_dir().join("panel.token") }
+
+fn panel_token() -> &'static str {
+    PANEL_TOKEN.get().map(|s| s.as_str()).unwrap_or("")
+}
+
+/// Master ishga tushganda: yangi tasodifiy token, faqat adminlar o'qiy oladigan faylga
+pub fn init_panel_token() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut parts = String::new();
+    for i in 0..2u128 {
+        // RandomState har jarayonda OT dan tasodifiy kalit oladi
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(nanos ^ (i << 64));
+        h.write_u32(std::process::id());
+        parts.push_str(&format!("{:016x}", h.finish()));
+    }
+    let _ = PANEL_TOKEN.set(parts.clone());
+
+    let path = token_path();
+    let _ = fs::create_dir_all(install_dir());
+    let _ = fs::remove_file(&path);
+    if fs::write(&path, &parts).is_ok() {
+        // Faqat Administratorlar (S-1-5-32-544) va SYSTEM (S-1-5-18)
+        let ps = path.to_string_lossy().to_string();
+        let _ = std::process::Command::new("icacls")
+            .args([ps.as_str(), "/inheritance:r",
+                   "/grant:r", "*S-1-5-32-544:F", "/grant:r", "*S-1-5-18:F"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+}
+
+// ---------------------------------------------
+// Oynani ochish
+// ---------------------------------------------
+
+/// Admin sifatida ishga tushirilgan yordamchi: tokenni `out` faylga yozadi.
+/// Master ishlamayotgan bo'lsa — vazifani ishga tushiradi va token paydo bo'lishini kutadi.
+pub fn export_token(out: &str) {
+    if !master_listening() {
+        let _ = fs::remove_file(token_path());
+        let _ = std::process::Command::new("schtasks").args(["/run", "/tn", "ClassroomMaster"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        // Token fayli yozilib, server ham javob bera boshlaguncha (20 soniyagacha) kutamiz
+        for _ in 0..40 {
+            if token_path().exists() && master_listening() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    if let Ok(t) = fs::read_to_string(token_path()) {
+        let _ = fs::write(out, t.trim());
+    }
+}
+
+/// Master ishlab turibdimi — 127.0.0.1:8080 javob beradimi
+fn master_listening() -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], MASTER_PORT).into();
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(800)).is_ok()
+}
+
+/// Start menyudan (yoki qayta ishga tushirilganda) chaqiriladi.
+pub fn open_panel() {
+    let token: Option<String> = if is_admin() {
+        export_token_inline()
+    } else {
+        // Admin ruxsati (UAC) bilan yordamchini ishga tushiramiz — u tokenni bizga beradi
+        let out = std::env::temp_dir().join(format!("cc_panel_{}.tmp", std::process::id()));
+        let _ = fs::remove_file(&out);
+        let exe = install_dir().join("Master.exe");
+        let ps = format!(
+            "Start-Process -FilePath '{}' -ArgumentList '--panel-token','\"{}\"' -Verb RunAs -Wait -WindowStyle Hidden",
+            exe.display(), out.display());
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        let t = fs::read_to_string(&out).ok().map(|s| s.trim().to_string());
+        let _ = fs::remove_file(&out);
+        t
+    };
+
+    match token {
+        Some(t) if !t.is_empty() => launch_window(&t),
+        _ => message_box("Boshqaruv oynasi ochilmadi.\n\n\
+            Admin ruxsati berilmadi yoki master ishga tushmadi.\n\
+            Qaytadan urinib ko'ring."),
+    }
+}
+
+fn export_token_inline() -> Option<String> {
+    let out = std::env::temp_dir().join(format!("cc_panel_{}.tmp", std::process::id()));
+    export_token(&out.to_string_lossy());
+    let t = fs::read_to_string(&out).ok().map(|s| s.trim().to_string());
+    let _ = fs::remove_file(&out);
+    t
+}
+
+fn launch_window(token: &str) {
+    let url = format!("http://127.0.0.1:{}/panel#t={}", MASTER_PORT, token);
+    let edge_paths = [
+        "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+        "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    ];
+    // Alohida Edge profili: o'quvchilar nazorati (monitor) bu oynani yopmaydi,
+    // oddiy Edge tarixi/oynalari bilan aralashmaydi
+    let profile = std::env::var("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join(PANEL_PROFILE_DIR);
+    for ep in edge_paths {
+        if std::path::Path::new(ep).exists() {
+            let _ = std::process::Command::new(ep)
+                .args([
+                    format!("--app={}", url),
+                    format!("--user-data-dir={}", profile.display()),
+                    "--window-size=1150,820".to_string(),
+                    "--no-first-run".to_string(),
+                    "--no-default-browser-check".to_string(),
+                ])
+                .spawn();
+            return;
+        }
+    }
+    // Edge yo'q — odatiy brauzer
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "", &url])
+        .creation_flags(CREATE_NO_WINDOW).spawn();
+}
+
+/// Start menyuda "Classroom Control" yorlig'i (master o'rnatilganda)
+pub fn create_start_menu_shortcut(target: &std::path::Path) {
+    let script = format!(
+        "$ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut('{}'); \
+         $s.TargetPath='{}'; $s.Arguments='--panel'; $s.WorkingDirectory='{}'; \
+         $s.Description='Classroom Control — boshqaruv oynasi'; $s.Save()",
+        START_MENU_LNK, target.display(), install_dir().display());
+    let ok = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW).output()
+        .map(|o| o.status.success()).unwrap_or(false);
+    write_log(&format!("Start menyu yorlig'i: {}", if ok { "yaratildi" } else { "XATO" }));
+}
+
+// ---------------------------------------------
+// HTTP: sahifa va API
+// ---------------------------------------------
+
+fn is_local(addr: Option<SocketAddr>) -> bool {
+    addr.map(|a| a.ip().is_loopback()).unwrap_or(false)
+}
+
+/// Himoya: faqat 127.0.0.1 dan va to'g'ri token bilan
+fn auth() -> impl Filter<Extract = (), Error = warp::Rejection> + Clone {
+    warp::addr::remote()
+        .and(warp::header::optional::<String>("X-Panel-Token"))
+        .and_then(|addr: Option<SocketAddr>, tok: Option<String>| async move {
+            let t = panel_token();
+            if is_local(addr) && !t.is_empty() && tok.as_deref() == Some(t) {
+                Ok(())
+            } else {
+                Err(warp::reject::custom(Unauthorized))
+            }
+        })
+        .untuple_one()
+}
+
+pub fn routes(st: Arc<AppState>)
+    -> impl Filter<Extract = (impl warp::Reply,), Error = warp::Rejection> + Clone
+{
+    let st_f = warp::any().map(move || st.clone());
+
+    let page = warp::get()
+        .and(warp::path("panel"))
+        .and(warp::path::end())
+        .and(warp::addr::remote())
+        .and_then(|addr: Option<SocketAddr>| async move {
+            if is_local(addr) { Ok(warp::reply::html(PANEL_HTML)) }
+            else { Err(warp::reject::custom(Unauthorized)) }
+        });
+
+    let state = warp::get()
+        .and(warp::path!("api" / "state"))
+        .and(auth())
+        .and(st_f.clone())
+        .and_then(|st: Arc<AppState>| async move {
+            Ok::<_, warp::Rejection>(warp::reply::json(&api_state(&st).await))
+        });
+
+    let cmd = warp::post()
+        .and(warp::path!("api" / "cmd"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .and(st_f.clone())
+        .and_then(|body: serde_json::Value, st: Arc<AppState>| async move {
+            Ok::<_, warp::Rejection>(warp::reply::json(&api_cmd(&st, body).await))
+        });
+
+    let name = warp::post()
+        .and(warp::path!("api" / "name"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .and(st_f.clone())
+        .and_then(|body: serde_json::Value, st: Arc<AppState>| async move {
+            let ip = body["ip"].as_str().unwrap_or("").to_string();
+            let raw = body["name"].as_str().unwrap_or("").trim().to_string();
+            let new_name = if raw.is_empty() || raw == "-" { None } else {
+                Some(raw.chars().filter(|c| !c.is_control()).take(20).collect::<String>())
+            };
+            save_pc_name(&ip, &st.config.self_ip, new_name);
+            Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({"ok": true, "text": "Nom saqlandi"})))
+        });
+
+    let file = warp::post()
+        .and(warp::path!("api" / "file"))
+        .and(auth())
+        .and(warp::query::<HashMap<String, String>>())
+        .and(warp::header::optional::<String>("X-Name"))
+        .and(warp::body::content_length_limit(50 * 1024 * 1024))
+        .and(warp::body::bytes())
+        .and(st_f.clone())
+        .and_then(|q: HashMap<String, String>, name_hex: Option<String>,
+                   body: warp::hyper::body::Bytes, st: Arc<AppState>| async move {
+            let target = q.get("target").cloned().unwrap_or_else(|| "all".into());
+            let name = name_hex.and_then(|h| hex_to_name(&h)).unwrap_or_else(|| "fayl".into());
+            Ok::<_, warp::Rejection>(warp::reply::json(&api_file(&st, &target, name, body).await))
+        });
+
+    let scan = warp::post()
+        .and(warp::path!("api" / "scan"))
+        .and(auth())
+        .and(st_f.clone())
+        .and_then(|st: Arc<AppState>| async move {
+            Ok::<_, warp::Rejection>(warp::reply::json(&api_scan(&st).await))
+        });
+
+    page.or(state).or(cmd).or(name).or(file).or(scan)
+}
+
+// ---------------------------------------------
+// API ishlovchilari
+// ---------------------------------------------
+
+async fn ping_all(st: &AppState, ips: &[String]) -> HashSet<String> {
+    let mut online: HashSet<String> = HashSet::new();
+    online.insert(st.config.self_ip.clone());
+    let cl = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(700)).build().unwrap();
+    let mut set = tokio::task::JoinSet::new();
+    for ip in ips {
+        if *ip == st.config.self_ip { continue; }
+        let (ip, cl, sec) = (ip.clone(), cl.clone(), st.config.http_secret.clone());
+        set.spawn(async move {
+            let ok = cl.get(format!("http://{}:{}/ping", ip, MASTER_PORT))
+                .header("X-Secret", &sec).send().await
+                .map(|r| r.status().is_success()).unwrap_or(false);
+            (ip, ok)
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        if let Ok((ip, true)) = res { online.insert(ip); }
+    }
+    online
+}
+
+async fn api_state(st: &AppState) -> serde_json::Value {
+    let c = &st.config;
+    let map = st.slaves.lock().unwrap().clone();
+    let mut ips: Vec<String> = map.keys().cloned().collect();
+    ips.sort();
+    // master birinchi
+    ips.sort_by_key(|ip| if *ip == c.self_ip { 0 } else { 1 });
+    let online = ping_all(st, &ips).await;
+
+    let pcs: Vec<serde_json::Value> = ips.iter().map(|ip| serde_json::json!({
+        "ip": ip,
+        "name": pc_label(&map, &c.self_ip, ip),
+        "host": windows_name(ip),
+        "online": online.contains(ip),
+        "master": *ip == c.self_ip,
+    })).collect();
+
+    let progs = load_program_list();
+    let w = st.wl.lock().unwrap().clone();
+    let programs: Vec<serde_json::Value> = progs.iter().map(|p| serde_json::json!({
+        "exe": p, "name": nice_name(p), "allowed": w.contains(p),
+    })).collect();
+
+    serde_json::json!({
+        "monitor": *st.en.lock().unwrap(),
+        "exam": *st.exam.lock().unwrap(),
+        "vol": *st.vol.lock().unwrap(),
+        "sleep": *st.sleep.lock().unwrap(),
+        "exe_block": exe_block_enabled(),
+        "reset_next": full_reset_enabled(),
+        "pcs": pcs,
+        "programs": programs,
+    })
+}
+
+/// Botdagi tugmalar bilan bir xil: target = "all" yoki IP
+async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
+    let c = &st.config;
+    let target = body["target"].as_str().unwrap_or("all").to_string();
+    let action = body["action"].as_str().unwrap_or("").to_string();
+    if action.is_empty() {
+        return serde_json::json!({"ok": false, "text": "Buyruq yo'q"});
+    }
+    let cmd = SlaveCommand {
+        action: action.clone(),
+        program: body["program"].as_str().map(|s| s.to_string()),
+        value: body["value"].as_u64(),
+    };
+    write_log(&format!("PANEL: {} -> {}", action, target));
+
+    if target == "all" {
+        let (ok_n, total) = broadcast(&cmd, &st.slaves, &c.http_secret, Some(&c.self_ip)).await;
+        // O'qituvchi shu kompyuterda o'tiribdi: blok/o'chirish/tozalash bu yerga qo'llanmaydi
+        // (kerak bo'lsa — ro'yxatdan shu kompyuterni alohida tanlang)
+        let skip_self = matches!(action.as_str(),
+            "block_input_on" | "shutdown" | "restart" | "full_reset_now");
+        if !skip_self {
+            apply_on_master(&cmd, &st.wl, &st.en, &st.exam, &st.vol, &st.sleep, c.self_apply_destructive);
+        }
+        let mut text = format!("Yetib bordi: {} / {} ta o'quvchi kompyuteri", ok_n, total);
+        if ok_n < total {
+            text.push_str(&format!(" — {} tasi javob bermadi", total - ok_n));
+        }
+        if skip_self {
+            text.push_str(" (bu kompyuterga qo'llanmadi)");
+        }
+        serde_json::json!({"ok": ok_n == total, "text": text})
+    } else {
+        let ok = if target == c.self_ip {
+            apply_on_master(&cmd, &st.wl, &st.en, &st.exam, &st.vol, &st.sleep, true);
+            true
+        } else {
+            reqwest::Client::new()
+                .post(format!("http://{}:{}/command", target, MASTER_PORT))
+                .header("X-Secret", &c.http_secret)
+                .json(&cmd)
+                .timeout(std::time::Duration::from_secs(5))
+                .send().await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false)
+        };
+        serde_json::json!({"ok": ok, "text": if ok { "Bajarildi" } else { "Kompyuter javob bermadi" }})
+    }
+}
+
+async fn api_file(st: &AppState, target: &str, name: String,
+                  bytes: warp::hyper::body::Bytes) -> serde_json::Value {
+    let c = &st.config;
+    let ips: Vec<String> = if target == "all" {
+        let mut v: Vec<String> = st.slaves.lock().unwrap().keys().cloned().collect();
+        if !v.contains(&c.self_ip) { v.push(c.self_ip.clone()); }
+        v
+    } else {
+        vec![target.to_string()]
+    };
+    write_log(&format!("PANEL: fayl {} ({} bayt) -> {} ta", name, bytes.len(), ips.len()));
+
+    let name_hex = name_to_hex(&name);
+    let cl = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120)).build().unwrap();
+    let mut set = tokio::task::JoinSet::new();
+    for ip in ips {
+        let b = bytes.clone();
+        if ip == c.self_ip {
+            let n = name.clone();
+            set.spawn(async move {
+                let ok = tokio::task::spawn_blocking(move || save_to_desktop(&n, &b).is_ok())
+                    .await.unwrap_or(false);
+                (ip, ok)
+            });
+            continue;
+        }
+        let (cl, sec, nh) = (cl.clone(), c.http_secret.clone(), name_hex.clone());
+        set.spawn(async move {
+            let ok = cl.post(format!("http://{}:{}/file", ip, MASTER_PORT))
+                .header("X-Secret", &sec)
+                .header("X-Name", &nh)
+                .body(b)
+                .send().await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false);
+            (ip, ok)
+        });
+    }
+    let (mut ok_n, mut failed) = (0usize, Vec::<String>::new());
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok((_, true)) => ok_n += 1,
+            Ok((ip, false)) => failed.push(ip),
+            Err(_) => {}
+        }
+    }
+    let map = st.slaves.lock().unwrap().clone();
+    let failed_names: Vec<String> = failed.iter().map(|ip| pc_label(&map, &c.self_ip, ip)).collect();
+    let mut text = format!("«{}» — ish stoliga tushdi: {} ta", name, ok_n);
+    if !failed_names.is_empty() {
+        text.push_str(&format!(". Yetib bormadi: {}", failed_names.join(", ")));
+    }
+    serde_json::json!({"ok": failed_names.is_empty(), "text": text})
+}
+
+async fn api_scan(st: &AppState) -> serde_json::Value {
+    let c = &st.config;
+    let mut all: std::collections::BTreeSet<String> =
+        tokio::task::spawn_blocking(refresh_program_list).await
+            .unwrap_or_default().into_iter().collect();
+    let ips: Vec<String> = st.slaves.lock().unwrap().keys().cloned().collect();
+    let cl = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(40)).build().unwrap();
+    let mut set = tokio::task::JoinSet::new();
+    for ip in ips {
+        if ip == c.self_ip { continue; }
+        let (cl, sec) = (cl.clone(), c.http_secret.clone());
+        set.spawn(async move {
+            match cl.get(format!("http://{}:{}/programs", ip, MASTER_PORT))
+                .header("X-Secret", &sec).send().await {
+                Ok(r) if r.status().is_success() => r.json::<Vec<String>>().await.ok(),
+                _ => None,
+            }
+        });
+    }
+    let (mut ok, mut fail) = (0usize, 0usize);
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok(Some(list)) => { ok += 1; all.extend(list); }
+            _ => fail += 1,
+        }
+    }
+    let list: Vec<String> = all.into_iter().collect();
+    save_auto_programs(&list);
+    let n = load_program_list().len();
+    serde_json::json!({"ok": true,
+        "text": format!("Dasturlar: {} ta. Javob berdi: {}, javob bermadi: {}", n, ok + 1, fail)})
+}
