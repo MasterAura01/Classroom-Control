@@ -8,7 +8,7 @@ use sysinfo::System;
 use tokio::time::{sleep, Duration};
 use serde::{Deserialize, Serialize};
 
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, HWND, HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eRender, eConsole};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::System::Com::{CoInitializeEx, CoCreateInstance, CLSCTX_ALL, COINIT_MULTITHREADED};
@@ -16,12 +16,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::BlockInput;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, ShowWindow, SW_MINIMIZE, IsWindowVisible,
     MessageBoxW, MB_OK, MB_ICONWARNING, MB_SYSTEMMODAL,
+    SetWindowsHookExW, UnhookWindowsHookEx, CallNextHookEx, GetMessageW, PostThreadMessageW,
+    SetTimer, HHOOK, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WM_TIMER,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_NAME_WIN32,
+    GetCurrentThreadId,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::StationsAndDesktops::{
+    OpenInputDesktop, CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
 };
 use windows::core::PCWSTR;
-use windows::core::ComInterface;
 
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub const MASTER_PORT: u16 = 8080;
@@ -517,12 +523,74 @@ pub fn set_mute(mute: bool) -> Result<(), String> {
 // =============================================
 // INPUT BLOCK (doimiy bloklash)
 // =============================================
+/// Blokni ushlab turgan oqim ID si (None — blok yo'q)
+static BLOCK_THREAD: OnceLock<Mutex<Option<u32>>> = OnceLock::new();
+
+fn block_thread() -> &'static Mutex<Option<u32>> {
+    BLOCK_THREAD.get_or_init(|| Mutex::new(None))
+}
+
+/// Past darajadagi ilgak: klaviatura va sichqoncha (touchpad ham) hodisalarini yutib yuboradi
+unsafe extern "system" fn swallow_input(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 { return LRESULT(1); }
+    CallNextHookEx(HHOOK(0), code, w, l)
+}
+
+/// Klaviatura + sichqoncha + touchpad blok.
+/// Alohida DOIMIY oqimda ishlaydi: Windows blokni uni yoqqan oqim yopilganda yechib yuboradi,
+/// shuning uchun oqim "Ochish" buyrug'igacha yashaydi.
+/// Favqulodda chiqish: Ctrl+Alt+Del bosilsa (xavfsiz ish stoli ochiladi) — blok butunlay yechiladi.
 pub fn block_input_permanent() -> Result<(), String> {
-    unsafe { BlockInput(true).map_err(|e| format!("BlockInput: {}", e))?; }
-    write_log("INPUT BLOCKED (permanent)");
-    
+    let mut slot = block_thread().lock().unwrap();
+    if slot.is_some() {
+        write_log("INPUT: allaqachon bloklangan");
+        return Ok(());
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<u32>();
+    std::thread::spawn(move || unsafe {
+        let tid = GetCurrentThreadId();
+        let _ = BlockInput(true);
+        let hmod = GetModuleHandleW(PCWSTR::null())
+            .map(|h| HINSTANCE(h.0)).unwrap_or_default();
+        let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(swallow_input), hmod, 0);
+        let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(swallow_input), hmod, 0);
+        write_log(&format!("INPUT BLOCKED (BlockInput + ilgaklar: klaviatura={}, sichqoncha={})",
+            kb.is_ok(), ms.is_ok()));
+        let _ = tx.send(tid);
+
+        let _ = SetTimer(HWND(0), 1, 500, None);
+        let mut msg = MSG::default();
+        loop {
+            let r = GetMessageW(&mut msg, HWND(0), 0, 0);
+            if r.0 <= 0 { break; } // WM_QUIT ("Ochish" buyrug'i) yoki xato
+            if msg.message == WM_TIMER {
+                // Ctrl+Alt+Del: Windows xavfsiz ish stoliga o'tadi va uni ochib bo'lmaydi
+                match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) {
+                    Ok(h) => { let _ = CloseDesktop(h); }
+                    Err(_) => {
+                        write_log("INPUT: Ctrl+Alt+Del bosildi — blok yechildi");
+                        break;
+                    }
+                }
+            }
+        }
+        if let Ok(h) = kb { let _ = UnhookWindowsHookEx(h); }
+        if let Ok(h) = ms { let _ = UnhookWindowsHookEx(h); }
+        let _ = BlockInput(false);
+        {
+            let mut slot = block_thread().lock().unwrap();
+            if *slot == Some(tid) { *slot = None; }
+        }
+        write_log("INPUT UNBLOCKED (blok oqimi tugadi)");
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(tid) => *slot = Some(tid),
+        Err(_) => return Err("Blok oqimi ishga tushmadi".into()),
+    }
+    drop(slot);
+
     std::thread::spawn(|| {
-        let text: Vec<u16> = "Diqqat! O'qituvchi klaviatura va sichqonchani bloklandi.\n\n\
+        let text: Vec<u16> = "Diqqat! O'qituvchi klaviatura va sichqonchani blokladi.\n\n\
             Davom etish uchun o'qituvchini kuting."
             .encode_utf16().chain(std::iter::once(0)).collect();
         let title: Vec<u16> = "Classroom Control"
@@ -532,13 +600,18 @@ pub fn block_input_permanent() -> Result<(), String> {
                 MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
         }
     });
-    
+
     Ok(())
 }
 
 pub fn unblock_input() -> Result<(), String> {
-    unsafe { BlockInput(false).map_err(|e| format!("UnblockInput: {}", e))?; }
-    write_log("INPUT UNBLOCKED (manual)");
+    let tid = block_thread().lock().unwrap().take();
+    if let Some(tid) = tid {
+        // Blok oqimiga "to'xta" xabari: u ilgaklarni olib tashlab, BlockInput(false) qiladi
+        unsafe { let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)); }
+    }
+    unsafe { let _ = BlockInput(false); }
+    write_log("INPUT UNBLOCKED (buyruq)");
     Ok(())
 }
 
