@@ -319,18 +319,6 @@ fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
 }
 
 // =============================================
-// PC MORE
-// =============================================
-fn pc_more_keyboard(ip: &str) -> InlineKeyboardMarkup {
-    InlineKeyboardMarkup::new(vec![
-        vec![
-            InlineKeyboardButton::callback("💤 Uyqu", format!("cmd:{}:sleep_off", ip)),
-        ],
-        vec![InlineKeyboardButton::callback("⬅️ Orqaga", format!("pc:{}", ip))],
-    ])
-}
-
-// =============================================
 // STATUS KEYBOARD
 // =============================================
 fn status_keyboard() -> InlineKeyboardMarkup {
@@ -594,12 +582,15 @@ impl warp::reject::Reject for Unauthorized {}
 // =============================================
 // BROADCAST
 // =============================================
-async fn broadcast(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Option<&str>) {
+/// Qaytaradi: (yetib bordi, jami) — master o'zi hisobga olinmaydi
+async fn broadcast(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Option<&str>) -> (usize, usize) {
     let mut ips: Vec<String> = s.lock().unwrap().keys().cloned().collect();
     if let Some(skip) = skip_ip {
         ips.retain(|ip| ip != skip);
     }
     let cl = reqwest::Client::new();
+    let total = ips.len();
+    let mut ok_n = 0usize;
     let mut set = tokio::task::JoinSet::new();
     for ip in ips {
         let c_owned = c.clone();
@@ -619,6 +610,7 @@ async fn broadcast(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Optio
         if let Ok((ip, action, r)) = res {
             match r {
                 Ok(resp) if resp.status().is_success() => {
+                    ok_n += 1;
                     write_log(&format!("✅ → {}: {}", ip, action));
                 }
                 Ok(resp) => write_log(&format!("⚠️ {}: HTTP {}", ip, resp.status())),
@@ -626,6 +618,7 @@ async fn broadcast(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Optio
             }
         }
     }
+    (ok_n, total)
 }
 
 // =============================================
@@ -1443,14 +1436,6 @@ let p: Vec<&str> = data.split(':').collect();
         return Ok(());
     }
 
-    // PC MORE
-    if p.len() >= 2 && p[0] == "pm" {
-        let ip = p[1];
-        let kb = pc_more_keyboard(ip);
-        let _ = bot.edit_message_reply_markup(chat_id, msg_id).reply_markup(kb).await;
-        return Ok(());
-    }
-
     // CMD (bitta PC ga buyruq) — ✅ TUZATILDI: javob + tugmalar qaytadi
     if p.len() >= 3 && p[0] == "cmd" {
         let ip = p[1];
@@ -1485,12 +1470,33 @@ let p: Vec<&str> = data.split(':').collect();
     if p.len() >= 2 && p[0] == "all" {
         let action = p[1];
         let cmd = SlaveCommand { action: action.into(), program: None, value: None };
-        broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
+        let (ok_n, total) = broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
         apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
 
-
-        // ✅ TUZATILDI: natija tugmalari qaytadi
-        let _ = bot.edit_message_reply_markup(chat_id, msg_id)
+        let action_name = match action {
+            "shutdown" => "⛔ Hamma o'chirilmoqda (30 soniya)",
+            "restart" => "🔄 Hamma qayta yoqilmoqda (30 soniya)",
+            "exam_on" => "🎓 Imtihon YOQILDI",
+            "exam_off" => "🎓 Imtihon O'CHIRILDI",
+            "mute" => "🔇 Ovoz o'chirildi",
+            "unmute" => "🔊 Ovoz yoqildi",
+            "block_input_on" => "🔒 Klaviatura/sichqoncha bloklandi",
+            "block_input_off" => "🔓 Blokdan ochildi",
+            "full_reset_on" => "♻️ Har yoqilganda tozalash YOQILDI",
+            "full_reset_off" => "⛔ Har yoqilganda tozalash O'CHIRILDI",
+            "full_reset_now" => "🧹 Tozalash boshlandi",
+            "exe_block_on" => "🚫 EXE blok YOQILDI",
+            "exe_block_off" => "✅ EXE blok O'CHIRILDI",
+            "sleep_on" => "💤 Uyqu YOQILDI",
+            "sleep_off" => "☀️ Uyqu O'CHIRILDI",
+            other => other,
+        };
+        // +1 — master'ning o'zi (unda buyruq to'g'ridan-to'g'ri bajariladi)
+        let mut text = format!("{}\n🖥 Yetib bordi: {} / {} ta kompyuter", action_name, ok_n + 1, total + 1);
+        if ok_n < total {
+            text.push_str(&format!("\n⚠️ {} tasi javob bermadi — yoqilgach 30 soniyada o'zi tenglashadi", total - ok_n));
+        }
+        let _ = bot.edit_message_text(chat_id, msg_id, text)
             .reply_markup(all_result_keyboard()).await;
         return Ok(());
     }

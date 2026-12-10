@@ -98,6 +98,11 @@ async fn register_loop(
                         }
                     }
                 }
+                // EXE blok yoqilgan bo'lsa — keyin tizimga kirgan o'quvchilarga ham
+                // qo'llansin (birinchi ulanishda va ~10 daqiqada bir)
+                if attempt % 20 == 1 && exe_block_enabled() {
+                    let _ = tokio::task::spawn_blocking(|| { let _ = block_exe_installers(); }).await;
+                }
                 if last_success.elapsed() > Duration::from_secs(60) {
                     write_log(&format!("Re-registered mac={} ip={} (attempt {})", mac, current_ip, attempt));
                 }

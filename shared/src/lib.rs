@@ -426,13 +426,20 @@ pub struct SlaveCommand {
 }
 
 // =============================================
-// COM INIT (once)
+// COM INIT (har bir oqim uchun bir marta)
 // =============================================
-static COM_INIT: OnceLock<()> = OnceLock::new();
+// COM oqimga bog'langan: ovoz buyrug'i turli oqimlarda (tokio, spawn_blocking)
+// bajarilishi mumkin, shuning uchun har bir oqim o'zi ishga tushiradi.
+thread_local! {
+    static COM_READY: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
 
 fn init_com() {
-    COM_INIT.get_or_init(|| {
-        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+    COM_READY.with(|ready| {
+        if !ready.get() {
+            unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+            ready.set(true);
+        }
     });
 }
 
@@ -599,6 +606,18 @@ pub fn perform_full_reset() {
         }
     }
 
+    // 2b. Umumiy ish stoli (C:\Users\Public\Desktop) — Acronis, MyTestStudent va boshqa
+    //     o'rnatuvchilar qoldirgan yorliqlar shu yerda; barcha hisoblarda ko'rinadi
+    if let Ok(items) = fs::read_dir("C:\\Users\\Public\\Desktop") {
+        for item in items.flatten() {
+            let fname = item.file_name().to_string_lossy().to_lowercase();
+            if fname == "desktop.ini" { continue; }
+            let p = item.path();
+            if p.is_dir() { let _ = fs::remove_dir_all(&p); }
+            else { let _ = fs::remove_file(&p); }
+        }
+    }
+
     // 3. Windows Temp va Prefetch
     for dir in ["C:\\Windows\\Temp", "C:\\Windows\\Prefetch"] {
         if let Ok(items) = fs::read_dir(dir) {
@@ -709,21 +728,12 @@ fn make_shell_shortcut(shell_cmd: &str, lnk_path: &str, description: &str) {
 }
 
 fn reset_desktop_shortcuts() {
-    let skip_users = ["public", "default", "default user", "all users"];
-
-    // Barcha user desktoplarida bir xil shortcut
+    // Yorliqlar faqat UMUMIY ish stoliga — barcha hisoblarda bir xil ko'rinadi.
+    // (Har bir foydalanuvchining Desktop'i tozalashda bo'shatiladi, takror yorliq bo'lmasin.)
     let mut desktops: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(users) = fs::read_dir("C:\\Users") {
-        for user_entry in users.flatten() {
-            let uname = user_entry.file_name().to_string_lossy().to_lowercase();
-            if skip_users.contains(&uname.as_str()) { continue; }
-            let d = user_entry.path().join("Desktop");
-            if d.exists() { desktops.push(d); }
-        }
-    }
-    // Public desktop ham
     let public = std::path::PathBuf::from("C:\\Users\\Public\\Desktop");
-    if public.exists() { desktops.push(public); }
+    let _ = fs::create_dir_all(&public);
+    desktops.push(public);
 
     for desktop in &desktops {
         let d = desktop.to_string_lossy();
@@ -745,23 +755,6 @@ fn reset_desktop_shortcuts() {
                 break;
             }
         }
-
-        // 3. My Computer (Bu kompyuter)
-        // Registry orqali ish stolida ko'rsatish
-        let _ = std::process::Command::new("reg")
-            .args(["add",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
-                "/v", "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-                "/t", "REG_DWORD", "/d", "0", "/f"])
-            .creation_flags(CREATE_NO_WINDOW).output();
-
-        // 3. Recycle Bin (Korzinka) — registry orqali
-        let _ = std::process::Command::new("reg")
-            .args(["add",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
-                "/v", "{645FF040-5081-101B-9F08-00AA002F954E}",
-                "/t", "REG_DWORD", "/d", "0", "/f"])
-            .creation_flags(CREATE_NO_WINDOW).output();
 
         // 4. Word
         let word = find_exe(&["WINWORD.EXE", "winword.exe"]);
@@ -794,6 +787,16 @@ fn reset_desktop_shortcuts() {
         }
     }
 
+    // "Bu kompyuter" va "Korzina" ikonkalari — har bir kirgan foydalanuvchi uchun
+    for root in user_hive_roots() {
+        let key = format!("{}\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel", root);
+        for guid in ["{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "{645FF040-5081-101B-9F08-00AA002F954E}"] {
+            let _ = std::process::Command::new("reg")
+                .args(["add", &key, "/v", guid, "/t", "REG_DWORD", "/d", "0", "/f"])
+                .creation_flags(CREATE_NO_WINDOW).output();
+        }
+    }
+
     // Explorer ni yangilash (ish stoli ikonkalar ko'rinishi uchun)
     let _ = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command",
@@ -818,8 +821,6 @@ fn reset_windows_settings() {
         r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v ShowSuperHidden /t REG_DWORD /d 0 /f"#,
         // Taskbar — standart
         r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v TaskbarSmallIcons /t REG_DWORD /d 0 /f"#,
-        // Sound — 50%
-        r#"nircmd setsysvolume 32768"#,
     ];
     for cmd in &cmds {
         let _ = std::process::Command::new("cmd")
@@ -827,19 +828,9 @@ fn reset_windows_settings() {
             .creation_flags(CREATE_NO_WINDOW).output();
     }
 
-    // Ovoz 50% PowerShell orqali (nircmd yo'q bo'lsa)
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", r#"
-$obj = New-Object -ComObject WScript.Shell
-Add-Type -TypeDefinition @'
-using System.Runtime.InteropServices;
-public class Audio {
-    [DllImport("winmm.dll")] public static extern int waveOutSetVolume(int h, uint v);
-}
-'@ -ErrorAction SilentlyContinue
-[Audio]::waveOutSetVolume(0, 0x80008000)
-        "#])
-        .creation_flags(CREATE_NO_WINDOW).output();
+    // Ovoz — 50%, ovozsiz rejim o'chiq (nircmd kerak emas)
+    if let Err(e) = set_mute(false) { write_log(&format!("RESET: unmute xato: {}", e)); }
+    if let Err(e) = set_volume(50) { write_log(&format!("RESET: ovoz xato: {}", e)); }
 
     write_log("RESET: Windows sozlamalar tiklandi");
 }
@@ -1210,6 +1201,52 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
 }
 
 // =============================================
+// REGISTRY: barcha foydalanuvchilar
+// =============================================
+/// Hozir tizimga kirgan barcha foydalanuvchilarning registry ildizlari (HKU\S-1-5-21-...).
+/// HKCU faqat Slave ishlayotgan hisobni bildiradi — o'quvchini emas.
+fn user_hive_roots() -> Vec<String> {
+    let mut roots = Vec::new();
+    if let Ok(o) = std::process::Command::new("reg").args(["query", "HKU"])
+        .creation_flags(CREATE_NO_WINDOW).output()
+    {
+        for line in String::from_utf8_lossy(&o.stdout).lines() {
+            if let Some(sid) = line.trim().strip_prefix("HKEY_USERS\\") {
+                if sid.starts_with("S-1-5-21-") && !sid.ends_with("_Classes") {
+                    roots.push(format!("HKU\\{}", sid));
+                }
+            }
+        }
+    }
+    if roots.is_empty() { roots.push("HKCU".into()); }
+    roots
+}
+
+/// DisallowRun yoziladigan joylar: butun kompyuter (HKLM) + har bir kirgan foydalanuvchi.
+fn explorer_policy_keys() -> Vec<String> {
+    let tail = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+    let mut keys = vec![format!("HKLM\\{}", tail)];
+    for r in user_hive_roots() { keys.push(format!("{}\\{}", r, tail)); }
+    keys
+}
+
+fn clear_disallow_run() {
+    for key in explorer_policy_keys() {
+        let _ = std::process::Command::new("reg")
+            .args(["delete", &key, "/v", "DisallowRun", "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        let _ = std::process::Command::new("reg")
+            .args(["delete", &format!("{}\\DisallowRun", key), "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+}
+
+fn exe_block_flag() -> PathBuf { install_dir().join("exe_block.flag") }
+
+/// EXE blok yoqilganmi (keyin tizimga kirgan o'quvchilarga qayta qo'llash uchun)
+pub fn exe_block_enabled() -> bool { exe_block_flag().exists() }
+
+// =============================================
 // EXE BLOKLASH (Registry DisallowRun)
 // =============================================
 pub fn block_exe_installers() -> Result<(), String> {
@@ -1238,39 +1275,36 @@ pub fn block_exe_installers() -> Result<(), String> {
         "autoruns.exe", "autoruns64.exe",
     ];
 
-    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
-
-    let _ = std::process::Command::new("reg")
-        .args(["add", key, "/v", "DisallowRun", "/t", "REG_DWORD", "/d", "1", "/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-
-    let subkey = format!("{}\\DisallowRun", key);
-    let _ = std::process::Command::new("reg")
-        .args(["delete", &subkey, "/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    let _ = std::process::Command::new("reg")
-        .args(["add", &subkey])
-        .creation_flags(CREATE_NO_WINDOW).output();
-
-    for (i, exe) in blocked.iter().enumerate() {
+    let keys = explorer_policy_keys();
+    for key in &keys {
         let _ = std::process::Command::new("reg")
-            .args(["add", &subkey, "/v", &(i + 1).to_string(), "/t", "REG_SZ", "/d", exe, "/f"])
+            .args(["add", key, "/v", "DisallowRun", "/t", "REG_DWORD", "/d", "1", "/f"])
             .creation_flags(CREATE_NO_WINDOW).output();
-    }
 
-    write_log(&format!("BLOCKED {} EXE (registry)", blocked.len()));
+        let subkey = format!("{}\\DisallowRun", key);
+        let _ = std::process::Command::new("reg")
+            .args(["delete", &subkey, "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        let _ = std::process::Command::new("reg")
+            .args(["add", &subkey, "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+
+        for (i, exe) in blocked.iter().enumerate() {
+            let _ = std::process::Command::new("reg")
+                .args(["add", &subkey, "/v", &(i + 1).to_string(), "/t", "REG_SZ", "/d", exe, "/f"])
+                .creation_flags(CREATE_NO_WINDOW).output();
+        }
+    }
+    let _ = fs::create_dir_all(install_dir());
+    let _ = fs::write(exe_block_flag(), "1");
+
+    write_log(&format!("BLOCKED {} EXE (registry, {} ta joyda)", blocked.len(), keys.len()));
     Ok(())
 }
 
 pub fn unblock_exe_installers() -> Result<(), String> {
-    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
-    let _ = std::process::Command::new("reg")
-        .args(["add", key, "/v", "DisallowRun", "/t", "REG_DWORD", "/d", "0", "/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    let subkey = format!("{}\\DisallowRun", key);
-    let _ = std::process::Command::new("reg")
-        .args(["delete", &subkey, "/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
+    clear_disallow_run();
+    let _ = fs::remove_file(exe_block_flag());
     write_log("UNBLOCKED all EXE");
     Ok(())
 }
@@ -1300,15 +1334,9 @@ pub fn uninstall_self() -> Result<String, String> {
                 exe_path.display())])
         .creation_flags(CREATE_NO_WINDOW).output();
 
-    // 3. Registry DisallowRun tozalash
-    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
-    let _ = std::process::Command::new("reg")
-        .args(["add", key, "/v", "DisallowRun", "/t", "REG_DWORD", "/d", "0", "/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    let subkey = format!("{}\\DisallowRun", key);
-    let _ = std::process::Command::new("reg")
-        .args(["delete", &subkey, "/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
+    // 3. Registry DisallowRun tozalash (barcha foydalanuvchilar)
+    clear_disallow_run();
+    let _ = fs::remove_file(exe_block_flag());
 
     // 4. Hosts tozalash
     unblock_ai_sites();
@@ -1323,6 +1351,7 @@ pub fn uninstall_self() -> Result<String, String> {
         rmdir /S /Q \"{}\" >nul 2>&1\r\n\
         schtasks /delete /tn \"{}\" /f >nul 2>&1\r\n\
         reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\DisallowRun\" /f >nul 2>&1\r\n\
+        reg delete \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\DisallowRun\" /f >nul 2>&1\r\n\
         del \"%~f0\"\r\n",
         exe_name,
         install_dir().display(),
