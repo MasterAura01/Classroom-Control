@@ -165,6 +165,8 @@ async fn main() {
             return;
         }
         unfreeze_on_start();
+        // Firewall: kiruvchi ulanishlarga ruxsat (faqat mahalliy tarmoq)
+        let _ = tokio::task::spawn_blocking(|| ensure_firewall("Slave")).await;
 
         if full_reset_enabled() {
             tokio::spawn(async move {

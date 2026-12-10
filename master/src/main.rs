@@ -1693,6 +1693,8 @@ async fn main() {
             return;
         }
         unfreeze_on_start();
+        // Firewall: kiruvchi ulanishlarga ruxsat (faqat mahalliy tarmoq)
+        let _ = tokio::task::spawn_blocking(|| ensure_firewall("Master")).await;
         let token = DEFAULT_BOT_TOKEN.to_string();
         if token.is_empty() {
             write_log("XATO: BOT_TOKEN bo'sh");

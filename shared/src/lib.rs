@@ -1349,6 +1349,52 @@ pub fn unblock_exe_installers() -> Result<(), String> {
 }
 
 // =============================================
+// FIREWALL (Windows Defender Firewall qoidalari)
+// =============================================
+fn firewall_rules(role: &str) -> Vec<(String, &'static str, u16)> {
+    let mut v = vec![(format!("ClassroomControl-{}-TCP", role), "TCP", MASTER_PORT)];
+    if role == "Slave" {
+        // Master'ni topish uchun UDP e'lonlar
+        v.push((format!("ClassroomControl-{}-UDP", role), "UDP", DISCOVERY_PORT));
+    }
+    v
+}
+
+/// Kiruvchi ulanishlarga ruxsat: faqat shu dastur uchun va faqat mahalliy tarmoqdan.
+/// Har ishga tushganda qayta yoziladi (yo'qolgan yoki buzilgan qoida tiklanadi).
+pub fn ensure_firewall(role: &str) {
+    let program = install_dir().join(format!("{}.exe", role));
+    for (name, proto, port) in firewall_rules(role) {
+        let _ = std::process::Command::new("netsh")
+            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", name)])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        let res = std::process::Command::new("netsh")
+            .args(["advfirewall", "firewall", "add", "rule",
+                &format!("name={}", name), "dir=in", "action=allow",
+                &format!("protocol={}", proto), &format!("localport={}", port),
+                "remoteip=localsubnet", "profile=any", "enable=yes",
+                &format!("program={}", program.display())])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        match res {
+            Ok(o) if o.status.success() => write_log(&format!("Firewall: {} {} ochildi", proto, port)),
+            Ok(o) => write_log(&format!("XATO: firewall {} {}: {}", proto, port,
+                String::from_utf8_lossy(&o.stdout).trim())),
+            Err(e) => write_log(&format!("XATO: netsh: {}", e)),
+        }
+    }
+}
+
+fn remove_firewall() {
+    for role in ["Master", "Slave"] {
+        for (name, _, _) in firewall_rules(role) {
+            let _ = std::process::Command::new("netsh")
+                .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", name)])
+                .creation_flags(CREATE_NO_WINDOW).output();
+        }
+    }
+}
+
+// =============================================
 // UNINSTALL (to'liq o'chirish)
 // =============================================
 pub fn uninstall_self() -> Result<String, String> {
@@ -1376,6 +1422,9 @@ pub fn uninstall_self() -> Result<String, String> {
     // 3. Registry DisallowRun tozalash (barcha foydalanuvchilar)
     clear_disallow_run();
     let _ = fs::remove_file(exe_block_flag());
+
+    // 3b. Firewall qoidalarini olib tashlash
+    remove_firewall();
 
     // 4. Hosts tozalash
     unblock_ai_sites();
