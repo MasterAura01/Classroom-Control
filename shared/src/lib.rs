@@ -301,6 +301,45 @@ pub fn is_another_instance(exe_name: &str) -> bool {
     })
 }
 
+/// Avtoishga tushirish vazifasini yaratish va to'g'ri sozlash.
+/// `schtasks` standarti: faqat zaryadda ishga tushadi va 72 soatdan keyin o'ldiradi —
+/// ikkalasini ham o'chiramiz, keyin vazifani ishga tushiramiz.
+pub fn install_task(task_name: &str, target: &std::path::Path) {
+    let created = std::process::Command::new("schtasks").args([
+        "/create", "/tn", task_name,
+        "/tr", &format!("\"{}\"", target.display()),
+        "/sc", "onlogon", "/rl", "highest", "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    match &created {
+        Ok(o) if o.status.success() => write_log(&format!("Vazifa yaratildi: {}", task_name)),
+        Ok(o) => write_log(&format!("XATO: vazifa yaratilmadi ({}): {}", task_name,
+            String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => write_log(&format!("XATO: schtasks: {}", e)),
+    }
+
+    let script = format!(
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
+         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; \
+         Set-ScheduledTask -TaskName '{}' -Settings $s -ErrorAction Stop | Out-Null",
+        task_name);
+    match std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW).output()
+    {
+        Ok(o) if o.status.success() =>
+            write_log("Vazifa sozlandi: batareyada ham ishlaydi, vaqt cheklovi yo'q"),
+        Ok(o) => write_log(&format!("XATO: vazifa sozlanmadi: {}",
+            String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => write_log(&format!("XATO: powershell: {}", e)),
+    }
+
+    // Navbatda qotib qolgan eski ishga tushirish bo'lsa — to'xtatib, qaytadan
+    let _ = std::process::Command::new("schtasks").args(["/end", "/tn", task_name])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    let _ = std::process::Command::new("schtasks").args(["/run", "/tn", task_name])
+        .creation_flags(CREATE_NO_WINDOW).output();
+}
+
 /// O'rnatish: eski ishlab turgan nusxani to'xtatib, faylni ustiga yozish.
 /// Muvaffaqiyatsiz bo'lsa log + ekranga xabar.
 pub fn install_copy(exe: &std::path::Path, target: &std::path::Path, exe_name: &str) -> bool {

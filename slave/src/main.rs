@@ -308,13 +308,7 @@ write_log(&format!("HTTP server on {}", MASTER_PORT));
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
         .creation_flags(CREATE_NO_WINDOW).output();
 
-    let _ = std::process::Command::new("schtasks").args([
-        "/create","/tn","ClassroomSlave",
-        "/tr",&format!("\"{}\"", target.display()),
-        "/sc","onlogon","/rl","highest","/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    let _ = std::process::Command::new("schtasks").args(["/run","/tn","ClassroomSlave"])
-        .creation_flags(CREATE_NO_WINDOW).output();
+    install_task("ClassroomSlave", &target);
 
     std::process::exit(0);
 }
