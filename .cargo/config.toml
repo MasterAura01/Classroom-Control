@@ -1,0 +1,6 @@
+# Qisqa buyruqlar:
+#   cargo master  — Master'ni yig'adi (release) va darhol o'rnatadi (UAC "Ha" bosiladi)
+#   cargo slave   — Slave'ni yig'adi va shu kompyuterga o'rnatadi
+[alias]
+master = "run --release -p master --bin Master"
+slave = "run --release -p slave --bin Slave"
