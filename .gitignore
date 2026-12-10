@@ -1,0 +1,12 @@
+target/
+*.bak
+*.bak2
+*.bak3
+*.bak4
+*.bak5
+.env
+shared/src/secrets.rs
+*.ps1
+*.py
+*.txt
+*.patch

@@ -1,0 +1,25 @@
+[package]
+name = "master"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "Master"
+path = "src/main.rs"
+
+[dependencies]
+shared     = { path = "../shared" }
+teloxide   = { version = "0.17", features = ["macros", "ctrlc_handler"] }
+tokio      = { version = "1", features = ["full"] }
+warp       = "0.3"
+reqwest    = { version = "0.12", features = ["json"] }
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+dotenvy    = "0.15"
+chrono     = { version = "0.4", features = ["clock"] }
+local-ip-address = "0.6"
+sha2       = "0.10"
+hex        = "0.4"
+
+[build-dependencies]
+winres = "0.1"

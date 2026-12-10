@@ -1,0 +1,298 @@
+#![windows_subsystem = "windows"]
+
+use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashSet;
+use std::fs;
+use std::os::windows::process::CommandExt;
+use warp::Filter;
+use shared::*;
+use tokio::time::{sleep, Duration};
+use sha2::{Sha256, Digest};
+
+static DOTENV_LOADED: OnceLock<()> = OnceLock::new();
+
+fn ensure_dotenv() {
+    DOTENV_LOADED.get_or_init(|| {
+        dotenvy::from_path(install_dir().join(".env")).ok();
+    });
+}
+
+fn get_secret() -> String {
+    DEFAULT_HTTP_SECRET.to_string()
+}
+
+async fn get_master_ip() -> String {
+    if let Some(ip) = discover_master_ip().await {
+        write_log(&format!("Discovery: MASTER_IP={}", ip));
+        return ip;
+    }
+    write_log("Discovery ishlamadi, DEFAULT_MASTER_IP ishlatiladi");
+    DEFAULT_MASTER_IP.to_string()
+}
+
+async fn register_loop(
+    my_ip: String, mac: String, hostname: String, master_ip: String, secret: String,
+    wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bool>>, exam: Arc<Mutex<bool>>,
+) {
+    let cl = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3)).build().unwrap();
+    let mut attempt = 0u32;
+    let mut last_success = std::time::Instant::now();
+    let mut synced = false;
+
+    loop {
+        attempt += 1;
+        let current_ip = local_ip_address::local_ip()
+            .map(|i| i.to_string())
+            .unwrap_or_else(|_| my_ip.clone());
+
+        let r = cl.post(format!("http://{}:{}/register", master_ip, MASTER_PORT))
+            .header("X-Secret", &secret)
+            .json(&serde_json::json!({
+                "ip": current_ip,
+                "mac": mac,
+                "hostname": hostname
+            }))
+            .send().await;
+
+        match r {
+            Ok(resp) if resp.status().is_success() => {
+                if !synced {
+                    if let Ok(v) = resp.json::<serde_json::Value>().await {
+                        let want_exam = v["exam"].as_bool().unwrap_or(false);
+                        let want_mon = v["monitor"].as_bool().unwrap_or(false);
+                        *en.lock().unwrap() = want_mon;
+                        let cur_exam = *exam.lock().unwrap();
+                        if cur_exam != want_exam {
+                            let cx = SlaveCommand {
+                                action: if want_exam { "exam_on".into() } else { "exam_off".into() },
+                                program: None, value: None,
+                            };
+                            let (w2, e2, x2) = (wl.clone(), en.clone(), exam.clone());
+                            let _ = tokio::task::spawn_blocking(move || apply_command(&cx, &w2, &e2, &x2)).await;
+                        }
+                        synced = true;
+                        write_log(&format!("Holat master'dan olindi: exam={}, monitor={}", want_exam, want_mon));
+                    }
+                }
+                if last_success.elapsed() > Duration::from_secs(60) {
+                    write_log(&format!("Re-registered mac={} ip={} (attempt {})", mac, current_ip, attempt));
+                }
+                last_success = std::time::Instant::now();
+            }
+            _ => {
+                synced = false;
+                if attempt % 6 == 0 {
+                    write_log(&format!("Master unreachable, retry #{}", attempt));
+                }
+            }
+        }
+
+        sleep(Duration::from_secs(30)).await;
+    }
+}
+
+async fn self_update(data: Vec<u8>, expected_hash: Option<String>) -> Result<(), String> {
+    if data.len() < 100_000 {
+        return Err("Fayl juda kichik".into());
+    }
+
+    if let Some(expected) = expected_hash {
+        if !expected.is_empty() {
+            let mut hasher = Sha256::new();
+            hasher.update(&data);
+            let actual = hex::encode(hasher.finalize());
+            if actual != expected.to_lowercase() {
+                write_log(&format!("❌ Hash mismatch: expected={}, actual={}", expected, actual));
+                return Err("Hash mos kelmadi".into());
+            }
+            write_log("✅ Hash OK");
+        }
+    }
+
+    let temp = std::env::temp_dir().join("Slave_new.exe");
+    fs::write(&temp, &data).map_err(|e| format!("Write: {}", e))?;
+    let current = std::env::current_exe().map_err(|e| format!("{}", e))?;
+    let bat = std::env::temp_dir().join("cc_upd.bat");
+    let content = format!(
+        "@echo off\r\ntimeout /t 3 >nul\r\ntaskkill /F /IM Slave.exe >nul 2>&1\r\n\
+        timeout /t 2 >nul\r\ncopy /Y \"{}\" \"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
+        temp.display(), current.display(), current.display()
+    );
+    fs::write(&bat, content).map_err(|e| format!("{}", e))?;
+    let _ = std::process::Command::new("cmd.exe").args(["/c", &bat.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW).spawn();
+    write_log("UPDATING...");
+    sleep(Duration::from_millis(500)).await;
+    std::process::exit(0);
+}
+
+#[tokio::main]
+async fn main() {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let target = install_dir().join("Slave.exe");
+
+    if exe == target {
+        if is_another_instance("Slave.exe") {
+            write_log("Another Slave.exe already running. Exiting.");
+            return;
+        }
+        unfreeze_on_start();
+
+        if full_reset_enabled() {
+            tokio::spawn(async move {
+                let _ = tokio::task::spawn_blocking(perform_full_reset).await;
+            });
+        }
+
+        let secret = get_secret();
+        if secret == "CHANGE_ME_SECRET" {
+            write_log("XATO: HTTP_SECRET o'zgartirilmagan. Slave to'xtatildi.");
+            return;
+        }
+        let master_ip = get_master_ip().await;
+        let mac = get_mac_address();
+        let hostname = pc_name();
+        write_log(&format!("=== SLAVE STARTED (master={}, mac={}, host={}) ===", master_ip, mac, hostname));
+
+        let wl = Arc::new(Mutex::new(load_whitelist()));
+        tokio::task::spawn_blocking(|| { let _ = refresh_program_list(); });
+        let en = Arc::new(Mutex::new(false));
+        let exam = Arc::new(Mutex::new(false));
+
+        if let Ok(ip) = local_ip_address::local_ip() {
+            let my_ip = ip.to_string();
+            let m = master_ip.clone();
+            let sec = secret.clone();
+            let mac_c = mac.clone();
+            let host_c = hostname.clone();
+            let (wl_r, en_r, ex_r) = (wl.clone(), en.clone(), exam.clone());
+            tokio::spawn(async move { register_loop(my_ip, mac_c, host_c, m, sec, wl_r, en_r, ex_r).await });
+        }
+
+        let w1=wl.clone(); let e1=en.clone();
+        tokio::spawn(async move { monitor_processes(w1, e1).await });
+        let ex1=exam.clone();
+        tokio::spawn(async move { exam_monitor(ex1).await });
+
+        let w2=wl.clone(); let e2=en.clone(); let ex2=exam.clone();
+        let sec_cmd = secret.clone();
+        let cmd = warp::post()
+            .and(warp::path("command"))
+            .and(warp::header::optional::<String>("X-Secret"))
+            .and(warp::body::json())
+            .and(warp::any().map(move || (w2.clone(), e2.clone(), ex2.clone(), sec_cmd.clone())))
+            .and_then(|hdr: Option<String>, c: SlaveCommand, (w,e,x,sec): (Arc<Mutex<HashSet<String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, String)| async move {
+                if hdr.as_deref() != Some(&sec) {
+                    return Err(warp::reject::custom(Unauthorized));
+                }
+                let (w2, e2, x2, c2) = (w.clone(), e.clone(), x.clone(), c.clone());
+                let _ = tokio::task::spawn_blocking(move || apply_command(&c2, &w2, &e2, &x2));
+                Ok::<_, warp::Rejection>(warp::reply::json(&"ok"))
+            });
+
+        let sec_upd = secret.clone();
+        let update = warp::post()
+            .and(warp::path("update"))
+            .and(warp::header::optional::<String>("X-Secret"))
+            .and(warp::header::optional::<String>("X-Hash"))
+            .and(warp::body::content_length_limit(50 * 1024 * 1024))
+            .and(warp::body::bytes())
+            .and(warp::any().map(move || sec_upd.clone()))
+            .and_then(|hdr: Option<String>, hash: Option<String>, b: warp::hyper::body::Bytes, sec: String| async move {
+                if hdr.as_deref() != Some(&sec) {
+                    return Err(warp::reject::custom(Unauthorized));
+                }
+                let data = b.to_vec();
+                tokio::spawn(async move { let _ = self_update(data, hash).await; });
+                Ok::<_, warp::Rejection>(warp::reply::with_status("updating",
+                    warp::http::StatusCode::OK))
+            });
+
+        let sec_ping = secret.clone();
+        let ping = warp::get()
+            .and(warp::path("ping"))
+            .and(warp::header::optional::<String>("X-Secret"))
+            .and(warp::any().map(move || sec_ping.clone()))
+            .and_then(|hdr: Option<String>, sec: String| async move {
+                if hdr.as_deref() != Some(&sec) {
+                    return Err(warp::reject::custom(Unauthorized));
+                }
+                Ok::<_, warp::Rejection>(warp::reply::with_status("pong", warp::http::StatusCode::OK))
+            });
+
+        let sec_progs = secret.clone();
+        let progs = warp::get()
+            .and(warp::path("programs"))
+            .and(warp::header::optional::<String>("X-Secret"))
+            .and(warp::any().map(move || sec_progs.clone()))
+            .and_then(|hdr: Option<String>, sec: String| async move {
+                if hdr.as_deref() != Some(&sec) {
+                    return Err(warp::reject::custom(Unauthorized));
+                }
+                let list = tokio::task::spawn_blocking(refresh_program_list).await.unwrap_or_default();
+                Ok::<_, warp::Rejection>(warp::reply::json(&list))
+            });
+
+let sec_file = secret.clone();
+        let file_route = warp::post()
+            .and(warp::path("file"))
+            .and(warp::header::optional::<String>("X-Secret"))
+            .and(warp::header::optional::<String>("X-Name"))
+            .and(warp::body::content_length_limit(50 * 1024 * 1024))
+            .and(warp::body::bytes())
+            .and(warp::any().map(move || sec_file.clone()))
+            .and_then(|hdr: Option<String>, name: Option<String>, b: warp::hyper::body::Bytes, sec: String| async move {
+                if hdr.as_deref() != Some(&sec) {
+                    return Err(warp::reject::custom(Unauthorized));
+                }
+                let name = name.and_then(|h| hex_to_name(&h)).unwrap_or_else(|| "fayl".into());
+                let data = b.to_vec();
+                let res = tokio::task::spawn_blocking(move || save_to_desktop(&name, &data))
+                    .await.unwrap_or_else(|e| Err(format!("{}", e)));
+                Ok::<_, warp::Rejection>(match res {
+                    Ok(_) => warp::reply::with_status("ok", warp::http::StatusCode::OK),
+                    Err(_) => warp::reply::with_status("error", warp::http::StatusCode::INTERNAL_SERVER_ERROR),
+                })
+            });
+
+write_log(&format!("HTTP server on {}", MASTER_PORT));
+        warp::serve(cmd.or(update).or(ping).or(progs).or(file_route)).run(([0,0,0,0], MASTER_PORT)).await;
+        return;
+    }
+
+    if !is_admin() {
+        write_log("UAC elevation requested (user may reject)");
+        let s = format!("Start-Process -FilePath '{}' -Verb RunAs", exe.to_string_lossy());
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile","-Command",&s])
+            .creation_flags(CREATE_NO_WINDOW).spawn();
+        std::process::exit(0);
+    }
+
+    let _ = fs::create_dir_all(install_dir());
+    let _ = fs::copy(&exe, &target);
+
+    if let Ok(cwd) = std::env::current_dir() {
+        let e = cwd.join(".env");
+        if e.exists() { let _ = fs::copy(&e, install_dir().join(".env")); }
+    }
+
+    let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
+        &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    let _ = std::process::Command::new("schtasks").args([
+        "/create","/tn","ClassroomSlave",
+        "/tr",&format!("\"{}\"", target.display()),
+        "/sc","onlogon","/rl","highest","/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    let _ = std::process::Command::new("schtasks").args(["/run","/tn","ClassroomSlave"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    std::process::exit(0);
+}
+
+#[derive(Debug)]
+struct Unauthorized;
+impl warp::reject::Reject for Unauthorized {}

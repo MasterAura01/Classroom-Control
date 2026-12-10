@@ -1,0 +1,1411 @@
+use std::path::PathBuf;
+use std::fs;
+use std::io::Write;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashSet;
+use std::os::windows::process::CommandExt;
+use sysinfo::System;
+use tokio::time::{sleep, Duration};
+use serde::{Deserialize, Serialize};
+
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eRender, eConsole};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::System::Com::{CoInitializeEx, CoCreateInstance, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::UI::Input::KeyboardAndMouse::BlockInput;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, ShowWindow, SW_MINIMIZE, IsWindowVisible,
+    MessageBoxW, MB_OK, MB_ICONWARNING, MB_SYSTEMMODAL,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_NAME_WIN32,
+};
+use windows::core::PCWSTR;
+use windows::core::ComInterface;
+
+pub const CREATE_NO_WINDOW: u32 = 0x08000000;
+pub const MASTER_PORT: u16 = 8080;
+
+// =============================================
+// MASTER IP DISCOVERY (UDP broadcast)
+// =============================================
+pub const DISCOVERY_PORT: u16 = 8081;
+
+pub fn broadcast_master_ip() -> Result<String, String> {
+    use std::net::UdpSocket;
+
+    let my_ip = local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .map_err(|e| format!("IP aniqlanmadi: {}", e))?;
+
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .map_err(|e| format!("Socket: {}", e))?;
+    socket.set_broadcast(true)
+        .map_err(|e| format!("Broadcast: {}", e))?;
+
+    let msg = format!("CLASSROOM_MASTER_IP={}", my_ip);
+    socket.send_to(msg.as_bytes(), format!("255.255.255.255:{}", DISCOVERY_PORT))
+        .map_err(|e| format!("Send: {}", e))?;
+
+    Ok(my_ip)
+}
+
+pub async fn discover_master_ip() -> Option<String> {
+    use tokio::net::UdpSocket;
+    use tokio::time::{timeout, Duration};
+
+    let socket = match UdpSocket::bind(format!("0.0.0.0:{}", DISCOVERY_PORT)).await {
+        Ok(s) => s,
+        Err(e) => {
+            write_log(&format!("Discovery bind xato: {}", e));
+            return None;
+        }
+    };
+
+    let mut buf = [0u8; 256];
+    let result = timeout(Duration::from_secs(5), socket.recv_from(&mut buf)).await;
+
+    match result {
+        Ok(Ok((n, _))) => {
+            let msg = String::from_utf8_lossy(&buf[..n]);
+            if let Some(ip) = msg.strip_prefix("CLASSROOM_MASTER_IP=") {
+                return Some(ip.trim().to_string());
+            }
+        }
+        Ok(Err(e)) => write_log(&format!("Discovery recv xato: {}", e)),
+        Err(_) => write_log("Discovery timeout (5s)"),
+    }
+    None
+}
+
+
+// =============================================
+// COMPILE-TIME CONFIG (embedded)
+// Build: 2026-12-10 00:34
+// =============================================
+include!("secrets.rs");
+
+
+
+
+// =============================================
+// FAYL YO'LLARI
+// =============================================
+pub fn install_dir() -> PathBuf { PathBuf::from("C:\\ProgramData\\ClassroomControl") }
+pub fn whitelist_path() -> PathBuf { install_dir().join("whitelist.txt") }
+pub fn log_path() -> PathBuf { install_dir().join("control.log") }
+
+// =============================================
+// LOGGING (thread-safe + rotation)
+// =============================================
+static LOG_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+
+pub fn write_log(msg: &str) {
+    let _ = fs::create_dir_all(install_dir());
+    let mutex = LOG_MUTEX.get_or_init(|| Mutex::new(()));
+    let _guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    
+    let path = log_path();
+    
+    // 10 MB rotation
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > 10 * 1024 * 1024 {
+            let old = install_dir().join("control.log.old");
+            let _ = fs::remove_file(&old);
+            for _ in 0..3 {
+                if fs::rename(&path, &old).is_ok() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    
+    let line = format!("[{}] {}\n", chrono::Local::now().format("%H:%M:%S"), msg);
+    let _ = fs::OpenOptions::new().create(true).append(true).open(&path)
+        .and_then(|mut f| f.write_all(line.as_bytes()));
+}
+
+// =============================================
+// UTILS
+// =============================================
+pub fn is_admin() -> bool {
+    std::process::Command::new("powershell")
+        .args(["-NoProfile","-Command",
+        "([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"])
+        .creation_flags(CREATE_NO_WINDOW).output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_lowercase() == "true")
+        .unwrap_or(false)
+}
+
+pub fn get_mac_address() -> String {
+    if let Ok(out) = std::process::Command::new("getmac")
+        .args(["/fo", "csv", "/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        let s = String::from_utf8_lossy(&out.stdout);
+        for line in s.lines() {
+            let l = line.trim();
+            if l.is_empty() || l.contains("disconnected") || l.starts_with("\"N/A\"") {
+                continue;
+            }
+            if let Some(mac) = l.trim_start_matches('"').split('"').next() {
+                if mac.len() >= 17 {
+                    return mac.replace('-', ":");
+                }
+            }
+        }
+    }
+    "00:00:00:00:00:00".to_string()
+}
+
+pub fn pc_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "UNKNOWN".into())
+}
+
+// =============================================
+// EXE CACHE (find_exe tezligi uchun)
+// =============================================
+static EXE_CACHE: OnceLock<Mutex<std::collections::HashMap<String, Option<String>>>> = OnceLock::new();
+
+fn exe_cache() -> &'static Mutex<std::collections::HashMap<String, Option<String>>> {
+    EXE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub fn find_exe_cached(names: &[&str]) -> Option<String> {
+    let key = names.join("|");
+    if let Some(cached) = exe_cache().lock().unwrap().get(&key) {
+        return cached.clone();
+    }
+    let result = find_exe(names);
+    exe_cache().lock().unwrap().insert(key, result.clone());
+    result
+}
+
+pub fn find_exe(names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Ok(out) = std::process::Command::new("where")
+            .arg(name)
+            .creation_flags(CREATE_NO_WINDOW).output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = s.lines().next() {
+                let p = line.trim();
+                if !p.is_empty() && std::path::Path::new(p).exists() {
+                    return Some(p.to_string());
+                }
+            }
+        }
+        for base in ["C:\\Program Files", "C:\\Program Files (x86)"] {
+            if let Ok(entries) = fs::read_dir(base) {
+                for e in entries.flatten() {
+                    let candidate = e.path().join(name);
+                    if candidate.exists() {
+                        return Some(candidate.to_string_lossy().into_owned());
+                    }
+                    if let Ok(sub) = fs::read_dir(e.path()) {
+                        for s in sub.flatten() {
+                            let c2 = s.path().join(name);
+                            if c2.exists() {
+                                return Some(c2.to_string_lossy().into_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+// =============================================
+// SYSTEM PROCESSES
+// =============================================
+pub fn system_processes() -> Vec<&'static str> {
+    vec![
+        "system","smss.exe","csrss.exe","wininit.exe","winlogon.exe",
+        "services.exe","lsass.exe","svchost.exe","fontdrvhost.exe",
+        "dwm.exe","explorer.exe","taskhostw.exe","sihost.exe",
+        "ctfmon.exe","conhost.exe","runtimebroker.exe",
+        "shellexperiencehost.exe","startmenuexperiencehost.exe",
+        "searchui.exe","searchhost.exe","searchapp.exe",
+        "textinputhost.exe","applicationframehost.exe",
+        "dllhost.exe","msmpeng.exe","securityhealthservice.exe",
+        "nissrv.exe","registry","memory compression",
+        "audiodg.exe","spoolsv.exe","taskmgr.exe",
+        "wudfhost.exe","wmiprvse.exe","useroobebroker.exe",
+        "logonui.exe","userinit.exe","backgroundtaskhost.exe",
+        "master.exe","slave.exe","slave_new.exe",
+        "powershell.exe","cmd.exe","reg.exe","schtasks.exe",
+        "taskkill.exe","shutdown.exe","msg.exe","ipconfig.exe",
+        "powercfg.exe","nircmd.exe","getmac.exe","where.exe",
+        "securityhealthsystray.exe","searchindexer.exe",
+        "lockapp.exe","smartscreen.exe","systemsettings.exe",
+        "windowsinternal.composableshell.experiences.textinput.inputapp.exe",
+    ]
+}
+
+pub fn load_whitelist() -> HashSet<String> {
+    let mut set: HashSet<String> = system_processes().iter().map(|s| s.to_string()).collect();
+    if let Ok(c) = fs::read_to_string(whitelist_path()) {
+        for line in c.lines() {
+            let l = line.trim().to_lowercase();
+            if !l.is_empty() && !l.starts_with('#') { set.insert(l); }
+        }
+    }
+    set
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PersistentState {
+    pub exam: bool,
+    pub volume: u8,
+    pub sleep: bool,
+    pub monitor: bool,
+}
+
+pub fn state_path() -> PathBuf { install_dir().join("state.json") }
+
+pub fn load_state() -> PersistentState {
+    let mut s: PersistentState = fs::read_to_string(state_path()).ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or_default();
+    if s.volume == 0 { s.volume = 100; }
+    s
+}
+
+pub fn save_state(s: &PersistentState) {
+    let _ = fs::create_dir_all(install_dir());
+    if let Ok(json) = serde_json::to_string_pretty(s) {
+        let _ = fs::write(state_path(), json);
+    }
+}
+pub fn is_another_instance(exe_name: &str) -> bool {
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("IMAGENAME eq {}", exe_name), "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    match output {
+        Ok(o) => {
+            let s = String::from_utf8_lossy(&o.stdout);
+            let target = exe_name.to_lowercase();
+            s.lines()
+                .filter(|l| {
+                    let ll = l.to_lowercase();
+                    !ll.trim().is_empty() && ll.contains(&target)
+                })
+                .count() > 1
+        }
+        Err(_) => false,
+    }
+}
+pub fn save_whitelist(set: &HashSet<String>) {
+    let sys: HashSet<&str> = system_processes().into_iter().collect();
+    let user: Vec<String> = set.iter().filter(|n| !sys.contains(n.as_str())).cloned().collect();
+    let _ = fs::write(whitelist_path(), user.join("\n"));
+}
+pub fn auto_programs_path() -> PathBuf { install_dir().join("programs_auto.txt") }
+
+pub fn load_program_list() -> Vec<String> {
+    let mut list: Vec<String> = vec![
+        "chrome.exe".into(), "winword.exe".into(), "excel.exe".into(),
+        "powerpnt.exe".into(), "notepad.exe".into(), "calc.exe".into(),
+    ];
+    for fname in ["programs.txt", "programs_auto.txt"] {
+        if let Ok(c) = fs::read_to_string(install_dir().join(fname)) {
+            for line in c.lines() {
+                let l = line.trim().to_lowercase();
+                if !l.is_empty() && !l.starts_with('#') && !list.contains(&l) {
+                    list.push(l);
+                }
+            }
+        }
+    }
+    list
+}
+
+const SCAN_PS: &str = r#"
+$sh = New-Object -ComObject WScript.Shell
+$d = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs")
+$d += (Resolve-Path 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs' -ErrorAction SilentlyContinue).Path
+$skipDir = 'Administrative Tools|Windows Tools|System Tools|Accessibility|Windows Kits|Maintenance|Windows PowerShell|Startup'
+$keepWin = '^(mspaint|notepad|wordpad|write|snippingtool|calc)\.exe$'
+Get-ChildItem $d -Recurse -Filter *.lnk -ErrorAction SilentlyContinue |
+  Where-Object { $_.DirectoryName -notmatch $skipDir } |
+  ForEach-Object { try { $sh.CreateShortcut($_.FullName).TargetPath } catch {} } |
+  Where-Object { $_ -like '*.exe' } |
+  Where-Object { ($_ -notlike 'C:\Windows\*') -or ([IO.Path]::GetFileName($_).ToLower() -match $keepWin) } |
+  ForEach-Object { [IO.Path]::GetFileName($_).ToLower() } | Sort-Object -Unique
+"#;
+
+pub fn scan_installed_programs() -> Vec<String> {
+    const SKIP: &[&str] = &["unins", "setup", "install", "update", "crash", "report",
+        "helper", "service", "repair", "diagnos", "feedback", "elevat", "register",
+        "proxy", "server", "bootstrap", "setlang", "appcert", "appverif", "msoasb",
+        "msoev", "ocpubmgr", "officec2r", "integrator", "msosync", "licens", "activat",
+        "debug", "dbgview", "recovery", "cleanmgr", "charmap", "tabtip", "agent"];
+    const BLOCK: &[&str] = &["cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe",
+        "regedit.exe", "mmc.exe", "msconfig.exe", "taskmgr.exe", "control.exe",
+        "explorer.exe", "rundll32.exe", "msiexec.exe", "wscript.exe", "cscript.exe",
+        "conhost.exe", "slave.exe", "master.exe"];
+    let out = match std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", SCAN_PS])
+        .creation_flags(CREATE_NO_WINDOW).output() {
+        Ok(o) => o,
+        Err(e) => { write_log(&format!("Dastur qidirish xato: {}", e)); return Vec::new(); }
+    };
+    let sys = system_processes();
+    let mut list: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_lowercase())
+        .filter(|n| n.ends_with(".exe") && n.len() <= 50)
+        .filter(|n| !BLOCK.contains(&n.as_str()) && !sys.contains(&n.as_str()))
+        .filter(|n| !SKIP.iter().any(|s| n.contains(s)))
+        .collect();
+    list.sort();
+    list.dedup();
+    write_log(&format!("Dastur qidirish: {} ta topildi", list.len()));
+    list
+}
+
+pub fn save_auto_programs(list: &[String]) {
+    let _ = fs::create_dir_all(install_dir());
+    let _ = fs::write(auto_programs_path(), list.join("\n"));
+}
+
+pub fn refresh_program_list() -> Vec<String> {
+    let found = scan_installed_programs();
+    if !found.is_empty() { save_auto_programs(&found); }
+    load_program_list()
+}
+
+// =============================================
+// SLAVE COMMAND (renamed from Command!)
+// =============================================
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SlaveCommand {
+    pub action: String,
+    pub program: Option<String>,
+    pub value: Option<u64>,
+}
+
+// =============================================
+// COM INIT (once)
+// =============================================
+static COM_INIT: OnceLock<()> = OnceLock::new();
+
+fn init_com() {
+    COM_INIT.get_or_init(|| {
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+    });
+}
+
+// =============================================
+// OVOZ
+// =============================================
+pub fn set_volume(percent: u8) -> Result<(), String> {
+    init_com();
+    unsafe {
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .map_err(|e| format!("Enumerator: {}", e))?;
+        let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|e| format!("Device: {}", e))?;
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Activate: {}", e))?;
+        vol.SetMasterVolumeLevelScalar((percent as f32 / 100.0).clamp(0.0, 1.0), std::ptr::null())
+            .map_err(|e| format!("SetVolume: {}", e))?;
+    }
+    Ok(())
+}
+
+pub fn set_mute(mute: bool) -> Result<(), String> {
+    init_com();
+    unsafe {
+        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .map_err(|e| format!("Enumerator: {}", e))?;
+        let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|e| format!("Device: {}", e))?;
+        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Activate: {}", e))?;
+        vol.SetMute(mute, std::ptr::null()).map_err(|e| format!("Mute: {}", e))?;
+    }
+    Ok(())
+}
+
+// =============================================
+// INPUT BLOCK (doimiy bloklash)
+// =============================================
+pub fn block_input_permanent() -> Result<(), String> {
+    unsafe { BlockInput(true).map_err(|e| format!("BlockInput: {}", e))?; }
+    write_log("INPUT BLOCKED (permanent)");
+    
+    std::thread::spawn(|| {
+        let text: Vec<u16> = "Diqqat! O'qituvchi klaviatura va sichqonchani bloklandi.\n\n\
+            Davom etish uchun o'qituvchini kuting."
+            .encode_utf16().chain(std::iter::once(0)).collect();
+        let title: Vec<u16> = "Classroom Control"
+            .encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            MessageBoxW(HWND(0 as _), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()),
+                MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
+        }
+    });
+    
+    Ok(())
+}
+
+pub fn unblock_input() -> Result<(), String> {
+    unsafe { BlockInput(false).map_err(|e| format!("UnblockInput: {}", e))?; }
+    write_log("INPUT UNBLOCKED (manual)");
+    Ok(())
+}
+
+pub fn unfreeze_on_start() {
+    unsafe { let _ = BlockInput(false); }
+    write_log("Startup: unfreeze (safety)");
+}
+
+// =============================================
+// SOFT FREEZE / CLEAN STATE (barcha Windows)
+// =============================================
+
+
+// =============================================
+// TO'LIQ TOZALASH VA TIKLASH
+// =============================================
+
+pub fn full_reset_enabled() -> bool {
+    install_dir().join("full_reset.flag").exists()
+}
+
+pub fn set_full_reset_mode(enable: bool) {
+    let flag = install_dir().join("full_reset.flag");
+    if enable {
+        let _ = fs::create_dir_all(install_dir());
+        let _ = fs::write(&flag, "1");
+        write_log("FULL RESET MODE: ENABLED");
+    } else {
+        let _ = fs::remove_file(&flag);
+        write_log("FULL RESET MODE: DISABLED");
+    }
+}
+
+pub fn perform_full_reset() {
+    write_log("=== TO'LIQ TOZALASH BOSHLANMOQDA ===");
+
+    // Brauzerlarni yopish
+    for b in ["chrome.exe","msedge.exe","firefox.exe","opera.exe","brave.exe","vivaldi.exe"] {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", b])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+
+    let skip_users = ["public", "default", "default user", "all users"];
+
+    if let Ok(users) = fs::read_dir("C:\\Users") {
+        for user_entry in users.flatten() {
+            let uname = user_entry.file_name().to_string_lossy().to_lowercase();
+            if skip_users.contains(&uname.as_str()) { continue; }
+            let u = user_entry.path();
+
+            // 1. Papkalarni tozalash
+            let folders = [
+                "Desktop", "Downloads", "Documents", "Videos", "Music", "Pictures",
+                "AppData\\Local\\Temp",
+                "AppData\\Roaming\\Microsoft\\Windows\\Recent",
+                "AppData\\Roaming\\Microsoft\\Office\\Recent",
+            ];
+            for folder in &folders {
+                let dir = u.join(folder);
+                if let Ok(items) = fs::read_dir(&dir) {
+                    for item in items.flatten() {
+                        let fname = item.file_name().to_string_lossy().to_lowercase();
+                        if fname == "desktop.ini" { continue; }
+                        let p = item.path();
+                        if p.is_dir() { let _ = fs::remove_dir_all(&p); }
+                        else { let _ = fs::remove_file(&p); }
+                    }
+                }
+            }
+
+            // 2. Brauzerlarni to'liq tozalash
+            let browser_paths = [
+                "AppData\\Local\\Google\\Chrome\\User Data\\Default",
+                "AppData\\Local\\Microsoft\\Edge\\User Data\\Default",
+                "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default",
+                "AppData\\Local\\Vivaldi\\User Data\\Default",
+                "AppData\\Roaming\\Opera Software\\Opera Stable",
+            ];
+            for bp in &browser_paths {
+                let bdir = u.join(bp);
+                if let Ok(items) = fs::read_dir(&bdir) {
+                    for item in items.flatten() {
+                        let p = item.path();
+                        if p.is_dir() { let _ = fs::remove_dir_all(&p); }
+                        else { let _ = fs::remove_file(&p); }
+                    }
+                }
+            }
+            // Firefox
+            let ff = u.join("AppData\\Roaming\\Mozilla\\Firefox\\Profiles");
+            if let Ok(profiles) = fs::read_dir(&ff) {
+                for profile in profiles.flatten() {
+                    let pp = profile.path();
+                    for fname in ["places.sqlite","cookies.sqlite","formhistory.sqlite",
+                                  "logins.json","key4.db","cert9.db","sessionstore.jsonlz4"] {
+                        let _ = fs::remove_file(pp.join(fname));
+                    }
+                    let _ = fs::remove_dir_all(pp.join("cache2"));
+                    let _ = fs::remove_dir_all(pp.join("startupCache"));
+                }
+            }
+        }
+    }
+
+    // 3. Windows Temp va Prefetch
+    for dir in ["C:\\Windows\\Temp", "C:\\Windows\\Prefetch"] {
+        if let Ok(items) = fs::read_dir(dir) {
+            for item in items.flatten() {
+                let p = item.path();
+                if p.is_dir() { let _ = fs::remove_dir_all(&p); }
+                else { let _ = fs::remove_file(&p); }
+            }
+        }
+    }
+
+    // 4. Hosts tozalash
+    let hosts = "C:\\Windows\\System32\\drivers\\etc\\hosts";
+    if let Ok(existing) = fs::read_to_string(hosts) {
+        let clean: String = existing.lines()
+            .filter(|l| !l.contains("Classroom Control") && !l.contains("0.0.0.0"))
+            .collect::<Vec<_>>().join("\n");
+        let _ = fs::write(hosts, clean);
+    }
+    let _ = std::process::Command::new("ipconfig")
+        .arg("/flushdns")
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    // 5. Clipboard tozalash
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Set-Clipboard -Value ''"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    // 6. Fon rasm — Windows standart ko'k
+    reset_wallpaper_default();
+
+    // 7. Ish stoli shortcutlar
+    reset_desktop_shortcuts();
+
+    // 8. Windows sozlamalar — standart
+    reset_windows_settings();
+
+    write_log("=== TO'LIQ TOZALASH YAKUNLANDI ===");
+
+    // One-shot: bayroqni o'chirish (keyingi restartda qayta ishlamasin)
+    let flag = install_dir().join("full_reset.flag");
+    if flag.exists() {
+        let _ = fs::remove_file(&flag);
+        write_log("FULL RESET: bir martalik rejim tugadi (flag o'chirildi)");
+    }
+}
+
+fn reset_wallpaper_default() {
+    // Windows standart ko'k fon rasm yo'llari (Win10 va Win11)
+    let candidates = [
+        "C:\\Windows\\Web\\Wallpaper\\Windows\\img0.jpg",   // Win 10/11 standart
+        "C:\\Windows\\Web\\Wallpaper\\Windows\\img19.jpg",  // Win 11 yangi
+        "C:\\Windows\\Web\\Wallpaper\\Theme1\\img1.jpg",
+        "C:\\Windows\\Web\\4K\\Wallpaper\\Windows\\img0_3840x2160.jpg",
+    ];
+
+    let wp = candidates.iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap_or(&"");
+
+    if wp.is_empty() {
+        write_log("RESET: Standart wallpaper topilmadi, qora qoladi");
+        return;
+    }
+
+    // Registry ga yozish
+    let _ = std::process::Command::new("reg")
+        .args(["add", "HKCU\\Control Panel\\Desktop",
+               "/v", "Wallpaper", "/t", "REG_SZ",
+               "/d", wp, "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    // Darhol qo'llash
+    let script = format!(
+        r#"Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public class WP {{ [DllImport("user32.dll")] public static extern bool SystemParametersInfo(int a, int b, string c, int d); }}
+'@; [WP]::SystemParametersInfo(20, 0, '{}', 3)"#,
+        wp
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    write_log(&format!("RESET: Wallpaper tiklandi: {}", wp));
+}
+
+fn make_shortcut(target: &str, lnk_path: &str, description: &str) {
+    let script = format!(
+        r#"$ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut('{}'); $s.TargetPath='{}'; $s.Description='{}'; $s.Save()"#,
+        lnk_path, target, description
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW).output();
+}
+
+#[allow(dead_code)]
+fn make_shell_shortcut(shell_cmd: &str, lnk_path: &str, description: &str) {
+    // Shell:: shortcutlar uchun (My Computer, Recycle Bin)
+    let script = format!(
+        r#"$ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut('{}'); $s.TargetPath='{}'; $s.Description='{}'; $s.Save()"#,
+        lnk_path, shell_cmd, description
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW).output();
+}
+
+fn reset_desktop_shortcuts() {
+    let skip_users = ["public", "default", "default user", "all users"];
+
+    // Barcha user desktoplarida bir xil shortcut
+    let mut desktops: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(users) = fs::read_dir("C:\\Users") {
+        for user_entry in users.flatten() {
+            let uname = user_entry.file_name().to_string_lossy().to_lowercase();
+            if skip_users.contains(&uname.as_str()) { continue; }
+            let d = user_entry.path().join("Desktop");
+            if d.exists() { desktops.push(d); }
+        }
+    }
+    // Public desktop ham
+    let public = std::path::PathBuf::from("C:\\Users\\Public\\Desktop");
+    if public.exists() { desktops.push(public); }
+
+    for desktop in &desktops {
+        let d = desktop.to_string_lossy();
+
+        // 1. Chrome
+        let chrome = find_exe(&["chrome.exe"]);
+        if let Some(ref path) = chrome {
+            make_shortcut(path, &format!("{}\\Google Chrome.lnk", d), "Google Chrome");
+        }
+
+        // 2. Edge
+        let edge_paths = [
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+        ];
+        for ep in &edge_paths {
+            if std::path::Path::new(ep).exists() {
+                make_shortcut(ep, &format!("{}\\Microsoft Edge.lnk", d), "Microsoft Edge");
+                break;
+            }
+        }
+
+        // 3. My Computer (Bu kompyuter)
+        // Registry orqali ish stolida ko'rsatish
+        let _ = std::process::Command::new("reg")
+            .args(["add",
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+                "/v", "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+                "/t", "REG_DWORD", "/d", "0", "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+
+        // 3. Recycle Bin (Korzinka) — registry orqali
+        let _ = std::process::Command::new("reg")
+            .args(["add",
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel",
+                "/v", "{645FF040-5081-101B-9F08-00AA002F954E}",
+                "/t", "REG_DWORD", "/d", "0", "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+
+        // 4. Word
+        let word = find_exe(&["WINWORD.EXE", "winword.exe"]);
+        if let Some(ref path) = word {
+            make_shortcut(path, &format!("{}\\Microsoft Word.lnk", d), "Microsoft Word");
+        }
+
+        // 5. Excel
+        let excel = find_exe(&["EXCEL.EXE", "excel.exe"]);
+        if let Some(ref path) = excel {
+            make_shortcut(path, &format!("{}\\Microsoft Excel.lnk", d), "Microsoft Excel");
+        }
+
+        // 6. PowerPoint
+        let ppt = find_exe(&["POWERPNT.EXE", "powerpnt.exe"]);
+        if let Some(ref path) = ppt {
+            make_shortcut(path, &format!("{}\\Microsoft PowerPoint.lnk", d), "Microsoft PowerPoint");
+        }
+
+        // 7. Paint — Windows da doim bor
+        let paint_paths = [
+            "C:\\Windows\\System32\\mspaint.exe",
+            "C:\\Windows\\SysWOW64\\mspaint.exe",
+        ];
+        for pp in &paint_paths {
+            if std::path::Path::new(pp).exists() {
+                make_shortcut(pp, &format!("{}\\Paint.lnk", d), "Paint");
+                break;
+            }
+        }
+    }
+
+    // Explorer ni yangilash (ish stoli ikonkalar ko'rinishi uchun)
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command",
+            "Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 800; Start-Process explorer"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    write_log("RESET: Ish stoli shortcutlar tiklandi");
+}
+
+fn reset_windows_settings() {
+    let cmds = [
+        // Ekran saqlagich o'chirish
+        r#"reg add "HKCU\Control Panel\Desktop" /v ScreenSaveActive /t REG_SZ /d 0 /f"#,
+        r#"reg add "HKCU\Control Panel\Desktop" /v SCRNSAVE.EXE /t REG_SZ /d "" /f"#,
+        r#"reg add "HKCU\Control Panel\Desktop" /v ScreenSaverIsSecure /t REG_SZ /d 0 /f"#,
+        // Sichqoncha standart
+        r#"reg add "HKCU\Control Panel\Mouse" /v MouseSpeed /t REG_SZ /d 1 /f"#,
+        r#"reg add "HKCU\Control Panel\Mouse" /v MouseThreshold1 /t REG_SZ /d 6 /f"#,
+        r#"reg add "HKCU\Control Panel\Mouse" /v MouseThreshold2 /t REG_SZ /d 10 /f"#,
+        // Hidden files o'chirish (standart)
+        r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v Hidden /t REG_DWORD /d 2 /f"#,
+        r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v ShowSuperHidden /t REG_DWORD /d 0 /f"#,
+        // Taskbar — standart
+        r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v TaskbarSmallIcons /t REG_DWORD /d 0 /f"#,
+        // Sound — 50%
+        r#"nircmd setsysvolume 32768"#,
+    ];
+    for cmd in &cmds {
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", cmd])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+
+    // Ovoz 50% PowerShell orqali (nircmd yo'q bo'lsa)
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", r#"
+$obj = New-Object -ComObject WScript.Shell
+Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public class Audio {
+    [DllImport("winmm.dll")] public static extern int waveOutSetVolume(int h, uint v);
+}
+'@ -ErrorAction SilentlyContinue
+[Audio]::waveOutSetVolume(0, 0x80008000)
+        "#])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    write_log("RESET: Windows sozlamalar tiklandi");
+}
+
+pub fn perform_clean_state() {
+    write_log("CLEAN STATE: Boshlanmoqda...");
+    _do_clean_state();
+    write_log("CLEAN STATE: Yakunlandi!");
+}
+
+fn _do_clean_state() {
+    if let Ok(win_temp) = fs::read_dir("C:\\Windows\\Temp") {
+        for entry in win_temp.flatten() {
+            let p = entry.path();
+            if p.is_dir() { let _ = fs::remove_dir_all(&p); }
+            else { let _ = fs::remove_file(&p); }
+        }
+    }
+    let skip_users = ["public", "default", "default user", "all users"];
+    let target_folders = ["Desktop", "Downloads", "Documents", "AppData\\Local\\Temp"];
+    if let Ok(users) = fs::read_dir("C:\\Users") {
+        for user_entry in users.flatten() {
+            let uname = user_entry.file_name().to_string_lossy().to_lowercase();
+            if skip_users.contains(&uname.as_str()) { continue; }
+            let user_path = user_entry.path();
+            for sub in &target_folders {
+                let dir = user_path.join(sub);
+                if let Ok(items) = fs::read_dir(&dir) {
+                    for item in items.flatten() {
+                        let p = item.path();
+                        let fname = item.file_name().to_string_lossy().to_lowercase();
+                        if fname == "desktop.ini" || fname.ends_with(".lnk") { continue; }
+                        if p.is_dir() { let _ = fs::remove_dir_all(&p); }
+                        else { let _ = fs::remove_file(&p); }
+                    }
+                }
+            }
+        }
+    }
+    clear_browser_history_silent();
+    unblock_ai_sites();
+}
+
+fn clear_browser_history_silent() {
+    let mut dirs = Vec::new();
+    if let Ok(e) = fs::read_dir("C:\\Users") {
+        for entry in e.flatten() {
+            let n = entry.file_name().to_string_lossy().to_lowercase();
+            if !["public","default","default user","all users"].contains(&n.as_str()) {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    let files = [
+        "AppData\\Local\\Google\\Chrome\\User Data\\Default\\History",
+        "AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\History",
+        "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\History",
+        "AppData\\Local\\Vivaldi\\User Data\\Default\\History",
+    ];
+    for d in &dirs {
+        for f in files {
+            let p = d.join(f);
+            if p.exists() { let _ = fs::remove_file(&p); }
+        }
+        let ff = d.join("AppData\\Roaming\\Mozilla\\Firefox\\Profiles");
+        if let Ok(e) = fs::read_dir(&ff) {
+            for entry in e.flatten() {
+                let _ = fs::remove_file(entry.path().join("places.sqlite"));
+            }
+        }
+    }
+}
+
+// =============================================
+// EXAM MODE
+// =============================================
+const AI_SITES: &[&str] = &[
+    "chatgpt.com","chat.openai.com","openai.com",
+    "claude.ai","anthropic.com",
+    "gemini.google.com","bard.google.com",
+    "copilot.microsoft.com","perplexity.ai",
+    "you.com","poe.com","character.ai",
+    "deepseek.com","chat.deepseek.com",
+];
+
+const AI_PROCESSES: &[&str] = &[
+    "chatgpt.exe","claude.exe","copilot.exe","gemini.exe",
+    "ollama.exe","lmstudio.exe","chatbox.exe","jan.exe",
+];
+
+pub fn block_ai_sites() {
+    let hosts = "C:\\Windows\\System32\\drivers\\etc\\hosts";
+    
+    let existing = fs::read_to_string(hosts).unwrap_or_default();
+    let clean: String = existing.lines()
+        .filter(|l| {
+            !l.contains("Classroom Control") &&
+            !AI_SITES.iter().any(|s| l.contains(s))
+        })
+        .collect::<Vec<_>>().join("\n");
+    
+    let mut c = clean;
+    if !c.is_empty() && !c.ends_with('\n') { c.push('\n'); }
+    c.push_str("# Classroom Control — EXAM MODE\n");
+    for s in AI_SITES {
+        c.push_str(&format!("0.0.0.0 {}\n0.0.0.0 www.{}\n", s, s));
+    }
+    
+    let _ = fs::write(hosts, c);
+    let _ = std::process::Command::new("ipconfig").arg("/flushdns")
+        .creation_flags(CREATE_NO_WINDOW).output();
+    write_log("AI sites BLOCKED");
+}
+
+pub fn unblock_ai_sites() {
+    let hosts = "C:\\Windows\\System32\\drivers\\etc\\hosts";
+    let existing = fs::read_to_string(hosts).unwrap_or_default();
+    let clean: String = existing.lines()
+        .filter(|l| {
+            !l.contains("Classroom Control") &&
+            !AI_SITES.iter().any(|s| l.contains(s))
+        })
+        .collect::<Vec<_>>().join("\n");
+    let _ = fs::write(hosts, clean);
+    let _ = std::process::Command::new("ipconfig").arg("/flushdns")
+        .creation_flags(CREATE_NO_WINDOW).output();
+    write_log("AI sites UNBLOCKED");
+}
+
+pub fn kill_ai_processes() {
+    let mut sys = System::new_all();
+    sys.refresh_processes();
+    for (pid, p) in sys.processes() {
+        let n = p.name().to_lowercase();
+        if AI_PROCESSES.iter().any(|a| n.contains(a)) {
+            let _ = p.kill_with(sysinfo::Signal::Kill);
+            write_log(&format!("Killed AI: {} ({})", n, pid));
+        }
+    }
+}
+
+pub fn get_foreground_process() -> Option<String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0 == 0 { return None; }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 { return None; }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 260];
+        let mut size = 260u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()), &mut size).is_ok();
+        let _ = CloseHandle(h);
+        if ok { Some(String::from_utf16_lossy(&buf[..size as usize]).to_lowercase()) }
+        else { None }
+    }
+}
+
+pub fn minimize_foreground() {
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.0 != 0 && IsWindowVisible(h).as_bool() {
+            let _ = ShowWindow(h, SW_MINIMIZE);
+        }
+    }
+}
+
+pub async fn exam_monitor(enabled: Arc<Mutex<bool>>) {
+    let system_safe = vec![
+        "explorer.exe", "dwm.exe", "svchost.exe", "csrss.exe",
+        "winlogon.exe", "lsass.exe", "services.exe", "wininit.exe",
+        "ctfmon.exe", "sihost.exe", "taskhostw.exe", "fontdrvhost.exe",
+        "searchui.exe", "searchhost.exe", "searchapp.exe",
+        "applicationframehost.exe", "runtimebroker.exe",
+        "textinputhost.exe", "conhost.exe", "dllhost.exe",
+        "rundll32.exe", "smss.exe", "taskmgr.exe", "userinit.exe",
+    ];
+    
+    let allowed = vec![
+        "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
+        "brave.exe", "vivaldi.exe",
+        "slave.exe", "master.exe",
+        "winword.exe", "excel.exe", "powerpnt.exe",
+    ];
+    
+    let mut last = std::time::Instant::now();
+    loop {
+        sleep(Duration::from_millis(500)).await;
+        if !*enabled.lock().unwrap() { continue; }
+        
+        if let Some(p) = get_foreground_process() {
+            let fname = p.rsplit('\\').next().unwrap_or(&p).to_lowercase();
+            if system_safe.iter().any(|s| fname == *s) { continue; }
+            if allowed.iter().any(|s| fname == *s) { continue; }
+            
+            if last.elapsed() > Duration::from_secs(2) {
+                write_log(&format!("EXAM VIOLATION: {} | {}", fname, p));
+                minimize_foreground();
+                last = std::time::Instant::now();
+            }
+        }
+    }
+}
+
+// =============================================
+// BRAUZER TARIXI (ogohlantirish bilan)
+// =============================================
+pub fn clear_browser_history() {
+    let _ = std::process::Command::new("msg")
+        .args(["*", "Diqqat! Brauzer 5 soniyada yopiladi. Saqlang!"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    
+    for b in ["chrome.exe","msedge.exe","firefox.exe","opera.exe","brave.exe","vivaldi.exe"] {
+        let _ = std::process::Command::new("taskkill").args(["/F","/IM",b])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    
+    let mut dirs = Vec::new();
+    if let Ok(e) = fs::read_dir("C:\\Users") {
+        for entry in e.flatten() {
+            let n = entry.file_name().to_string_lossy().to_lowercase();
+            if !["public","default","default user","all users"].contains(&n.as_str()) {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    
+    let files = [
+        "AppData\\Local\\Google\\Chrome\\User Data\\Default\\History",
+        "AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\History",
+        "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\History",
+        "AppData\\Local\\Vivaldi\\User Data\\Default\\History",
+    ];
+    
+    let mut n = 0;
+    for d in &dirs {
+        for f in files {
+            let p = d.join(f);
+            if p.exists() && fs::remove_file(&p).is_ok() { n += 1; }
+        }
+        let ff = d.join("AppData\\Roaming\\Mozilla\\Firefox\\Profiles");
+        if let Ok(e) = fs::read_dir(&ff) {
+            for entry in e.flatten() {
+                let _ = fs::remove_file(entry.path().join("places.sqlite"));
+            }
+        }
+    }
+    write_log(&format!("Cleared {} history files", n));
+}
+
+// =============================================
+// POWER (uyqu)
+// =============================================
+pub fn disable_sleep() -> Result<String, String> {
+    let cmds = [
+        ("standby-timeout-ac", "0"), ("standby-timeout-dc", "0"),
+        ("monitor-timeout-ac", "0"), ("monitor-timeout-dc", "0"),
+        ("hibernate-timeout-ac", "0"), ("hibernate-timeout-dc", "0"),
+        ("disk-timeout-ac", "0"), ("disk-timeout-dc", "0"),
+    ];
+    for (k, v) in cmds {
+        let _ = std::process::Command::new("powercfg").args(["/change", k, v])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+    let _ = std::process::Command::new("powercfg")
+        .args(["/setactive", "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    write_log("SLEEP DISABLED");
+    Ok("Uyqu o'chirildi".into())
+}
+
+pub fn enable_sleep() -> Result<String, String> {
+    let cmds = [
+        ("standby-timeout-ac", "30"), ("standby-timeout-dc", "15"),
+        ("monitor-timeout-ac", "15"), ("monitor-timeout-dc", "10"),
+    ];
+    for (k, v) in cmds {
+        let _ = std::process::Command::new("powercfg").args(["/change", k, v])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+    write_log("SLEEP ENABLED");
+    Ok("Uyqu yoqildi".into())
+}
+
+// =============================================
+// MONITOR (500ms, path bilan)
+// =============================================
+fn is_system_exe(path: &str) -> bool {
+    let exes = [
+        "\\svchost.exe", "\\conhost.exe", "\\csrss.exe",
+        "\\winlogon.exe", "\\services.exe", "\\lsass.exe",
+        "\\smss.exe", "\\wininit.exe", "\\dwm.exe",
+        "\\fontdrvhost.exe", "\\taskhostw.exe", "\\sihost.exe",
+        "\\ctfmon.exe", "\\rundll32.exe", "\\dllhost.exe",
+        "\\explorer.exe", "\\taskmgr.exe", "\\userinit.exe",
+    ];
+    exes.iter().any(|e| path.ends_with(e))
+}
+
+const BLOCKED_PATTERNS: &[&str] = &[
+    "setup", "install", "steam", "epicgames", "origin", "uplay",
+    "battlenet", "goggalaxy", "utorrent", "bittorrent", "qbittorrent",
+    "pcsx2", "dolphin", "rpcs3", "yuzu", "retroarch",
+    "cheatengine", "processhacker", "procexp", "autoruns",
+    "virtualbox", "vmware", "vmplayer",
+];
+
+fn is_descendant_of(sys: &System, p: &sysinfo::Process, me: sysinfo::Pid) -> bool {
+    let mut cur = p.parent();
+    for _ in 0..8 {
+        match cur {
+            Some(pid) if pid == me => return true,
+            Some(pid) => cur = sys.process(pid).and_then(|pp| pp.parent()),
+            None => return false,
+        }
+    }
+    false
+}
+
+pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bool>>) {
+    let mut sys = System::new_all();
+    let me = sysinfo::get_current_pid().ok();
+    loop {
+        sleep(Duration::from_millis(500)).await;
+        if !*en.lock().unwrap() { continue; }
+        sys.refresh_processes();
+        let w = wl.lock().unwrap().clone();
+
+        for (_pid, p) in sys.processes() {
+            let name = p.name().to_lowercase();
+            let path = p.exe().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+
+            if name == "slave.exe" || name == "master.exe" { continue; }
+            if let Some(me) = me { if is_descendant_of(&sys, p, me) { continue; } }
+            if w.contains(&name) { continue; }
+            if is_system_exe(&path) { continue; }
+
+            if BLOCKED_PATTERNS.iter().any(|b| name.contains(b)) {
+                let _ = p.kill_with(sysinfo::Signal::Kill);
+                write_log(&format!("BLOCKED PATTERN: {} | {}", name, path));
+                continue;
+            }
+
+            let _ = p.kill_with(sysinfo::Signal::Kill);
+            write_log(&format!("BLOCKED: {} | {}", name, path));
+        }
+    }
+}
+
+// =============================================
+// EXE BLOKLASH (Registry DisallowRun)
+// =============================================
+pub fn block_exe_installers() -> Result<(), String> {
+    let blocked = vec![
+        // O'rnatuvchilar
+        "setup.exe", "install.exe", "installer.exe", "installer_x64.exe",
+        "setup_x64.exe", "setup32.exe", "setup64.exe", "unarc.exe",
+        "unpack.exe", "extract.exe", "7z.exe", "winrar.exe",
+        // O'yin platformalari
+        "steam.exe", "steamwebhelper.exe", "steamservice.exe",
+        "epicgameslauncher.exe", "epicwebhelper.exe",
+        "origin.exe", "eadesktop.exe", "eabackgroundservice.exe",
+        "uplay.exe", "ubisoftconnect.exe", "upc.exe",
+        "battlenet.exe", "blizzard.exe", "goggalaxy.exe", "itch.exe",
+        // Torrent
+        "utorrent.exe", "bittorrent.exe", "qbittorrent.exe",
+        "deluge.exe", "transmission.exe", "vuze.exe",
+        // Virtual mashina
+        "vmware.exe", "vmplayer.exe", "virtualbox.exe", "vboxheadless.exe",
+        // Emulatorlar
+        "pcsx2.exe", "dolphin.exe", "rpcs3.exe", "yuzu.exe",
+        "retroarch.exe", "mame.exe", "ppsspp.exe",
+        // Cheat
+        "cheatengine.exe", "cheatengine-x86_64.exe",
+        "processhacker.exe", "procexp.exe", "procexp64.exe",
+        "autoruns.exe", "autoruns64.exe",
+    ];
+
+    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+
+    let _ = std::process::Command::new("reg")
+        .args(["add", key, "/v", "DisallowRun", "/t", "REG_DWORD", "/d", "1", "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    let subkey = format!("{}\\DisallowRun", key);
+    let _ = std::process::Command::new("reg")
+        .args(["delete", &subkey, "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    let _ = std::process::Command::new("reg")
+        .args(["add", &subkey])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    for (i, exe) in blocked.iter().enumerate() {
+        let _ = std::process::Command::new("reg")
+            .args(["add", &subkey, "/v", &(i + 1).to_string(), "/t", "REG_SZ", "/d", exe, "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+
+    write_log(&format!("BLOCKED {} EXE (registry)", blocked.len()));
+    Ok(())
+}
+
+pub fn unblock_exe_installers() -> Result<(), String> {
+    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+    let _ = std::process::Command::new("reg")
+        .args(["add", key, "/v", "DisallowRun", "/t", "REG_DWORD", "/d", "0", "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    let subkey = format!("{}\\DisallowRun", key);
+    let _ = std::process::Command::new("reg")
+        .args(["delete", &subkey, "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    write_log("UNBLOCKED all EXE");
+    Ok(())
+}
+
+// =============================================
+// UNINSTALL (to'liq o'chirish)
+// =============================================
+pub fn uninstall_self() -> Result<String, String> {
+    let exe_path = std::env::current_exe().unwrap_or_default();
+    let exe_name = exe_path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Slave.exe".into());
+    let is_master = exe_name.to_lowercase().contains("master");
+    let task_name = if is_master { "ClassroomMaster" } else { "ClassroomSlave" };
+
+    write_log(&format!("=== UNINSTALL BOSHLANDI: {} ({}) ===", task_name, exe_name));
+
+    // 1. Task Scheduler o'chirish
+    let _ = std::process::Command::new("schtasks")
+        .args(["/delete", "/tn", task_name, "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    // 2. Defender exclusion olib tashlash
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command",
+            &format!("Remove-MpPreference -ExclusionPath '{}' -ErrorAction SilentlyContinue",
+                exe_path.display())])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    // 3. Registry DisallowRun tozalash
+    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+    let _ = std::process::Command::new("reg")
+        .args(["add", key, "/v", "DisallowRun", "/t", "REG_DWORD", "/d", "0", "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    let subkey = format!("{}\\DisallowRun", key);
+    let _ = std::process::Command::new("reg")
+        .args(["delete", &subkey, "/f"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+
+    // 4. Hosts tozalash
+    unblock_ai_sites();
+
+    // 5. Batch fayl — o'z-o'zini o'chirish
+    let bat = std::env::temp_dir().join(format!("cc_uninstall_{}.bat", task_name));
+    let content = format!(
+        "@echo off\r\n\
+        timeout /t 5 >nul\r\n\
+        taskkill /F /IM \"{}\" >nul 2>&1\r\n\
+        timeout /t 2 >nul\r\n\
+        rmdir /S /Q \"{}\" >nul 2>&1\r\n\
+        schtasks /delete /tn \"{}\" /f >nul 2>&1\r\n\
+        reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\DisallowRun\" /f >nul 2>&1\r\n\
+        del \"%~f0\"\r\n",
+        exe_name,
+        install_dir().display(),
+        task_name,
+    );
+    fs::write(&bat, content).map_err(|e| e.to_string())?;
+    let _ = std::process::Command::new("cmd.exe")
+        .args(["/c", &bat.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW).spawn();
+
+    write_log(&format!("=== UNINSTALL: batch tayyor (5s) ==="));
+    Ok(format!("Uninstall: {} — 5 soniyada o'chadi", task_name))
+}
+
+// =============================================
+// APPLY COMMAND (shared)
+// =============================================
+pub fn apply_command(
+    cmd: &SlaveCommand,
+    wl: &Arc<Mutex<HashSet<String>>>,
+    en: &Arc<Mutex<bool>>,
+    exam: &Arc<Mutex<bool>>,
+) {
+    match cmd.action.as_str() {
+        "allow" => if let Some(p) = &cmd.program {
+            let mut w = wl.lock().unwrap();
+            w.insert(p.to_lowercase());
+            save_whitelist(&w);
+        },
+        "deny" => if let Some(p) = &cmd.program {
+            let mut w = wl.lock().unwrap();
+            w.remove(&p.to_lowercase());
+            save_whitelist(&w);
+        },
+        "allowall" => {
+            let mut w = wl.lock().unwrap();
+            for p in load_program_list() { w.insert(p); }
+            save_whitelist(&w);
+        },
+        "denyall" => {
+            let mut w = wl.lock().unwrap();
+            w.clear();
+            save_whitelist(&w);
+        },
+        "on" => { *en.lock().unwrap() = true; },
+        "off" => { *en.lock().unwrap() = false; },
+        "shutdown" => {
+            let _ = std::process::Command::new("shutdown").args(["/s","/t","30"])
+                .creation_flags(CREATE_NO_WINDOW).spawn();
+        }
+        "restart" => {
+            let _ = std::process::Command::new("shutdown").args(["/r","/t","30"])
+                .creation_flags(CREATE_NO_WINDOW).spawn();
+        }
+
+
+        "cancel" => {
+            let _ = std::process::Command::new("shutdown").args(["/a"])
+                .creation_flags(CREATE_NO_WINDOW).output();
+        }
+        "volume" => if let Some(v) = cmd.value { if let Err(e) = set_volume(v as u8) { write_log(&format!("Ovoz xato: {}", e)); } },
+        "mute" => { if let Err(e) = set_mute(true) { write_log(&format!("Mute xato: {}", e)); } },
+        "unmute" => { if let Err(e) = set_mute(false) { write_log(&format!("Unmute xato: {}", e)); } },
+        "block_input_on" => { let _ = block_input_permanent(); },
+        "block_input_off" => { let _ = unblock_input(); },
+
+        "exam_on" => {
+            block_ai_sites();
+            kill_ai_processes();
+            *exam.lock().unwrap() = true;
+        }
+        "exam_off" => {
+            unblock_ai_sites();
+            *exam.lock().unwrap() = false;
+        }
+
+        "sleep_off" => { let _ = disable_sleep(); },
+        "sleep_on" => { let _ = enable_sleep(); },
+        "uninstall" => { let _ = uninstall_self(); },
+        "exe_block_on" => { let _ = block_exe_installers(); }
+        "exe_block_off" => { let _ = unblock_exe_installers(); },
+        "full_reset_now" => { perform_full_reset(); *exam.lock().unwrap() = false; }
+        "full_reset_on" => { set_full_reset_mode(true); }
+        "full_reset_off" => { set_full_reset_mode(false); }
+        _ => {}
+    }
+}
+
+// =============================================
+// FAYLNI ISH STOLIGA SAQLASH (botdan yuborilgan)
+// =============================================
+pub fn name_to_hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{:02x}", b)).collect()
+}
+
+pub fn hex_to_name(h: &str) -> Option<String> {
+    if h.len() % 2 != 0 { return None; }
+    let bytes: Option<Vec<u8>> = (0..h.len()).step_by(2)
+        .map(|i| h.get(i..i + 2).and_then(|x| u8::from_str_radix(x, 16).ok()))
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+pub fn save_to_desktop(name: &str, data: &[u8]) -> Result<PathBuf, String> {
+    let base = std::path::Path::new(name).file_name()
+        .map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let mut clean: String = base.chars()
+        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
+        .collect();
+    clean = clean.trim().trim_end_matches('.').to_string();
+    if clean.is_empty() { clean = "fayl".into(); }
+
+    let p = std::path::Path::new(&clean);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| clean.clone());
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+
+    // Avval umumiy ish stoli (barcha hisoblarda ko'rinadi), bo'lmasa joriy foydalanuvchiniki
+    let mut dirs = vec![PathBuf::from("C:\\Users\\Public\\Desktop")];
+    if let Ok(up) = std::env::var("USERPROFILE") { dirs.push(PathBuf::from(up).join("Desktop")); }
+
+    let mut last_err = String::from("ish stoli topilmadi");
+    for dir in dirs {
+        if fs::create_dir_all(&dir).is_err() { continue; }
+        let mut target = dir.join(&clean);
+        let mut n = 2;
+        while target.exists() {
+            target = dir.join(format!("{} ({}){}", stem, n, ext));
+            n += 1;
+        }
+        match fs::write(&target, data) {
+            Ok(_) => {
+                write_log(&format!("Fayl ish stoliga saqlandi: {}", target.display()));
+                return Ok(target);
+            }
+            Err(e) => last_err = format!("{}: {}", dir.display(), e),
+        }
+    }
+    write_log(&format!("Fayl saqlanmadi: {}", last_err));
+    Err(last_err)
+}
