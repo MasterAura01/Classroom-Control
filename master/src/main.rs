@@ -90,6 +90,11 @@ fn nice_name(exe: &str) -> String {
     }
 }
 
+/// Bosh menyu matni: kompyuterlar soni va ovoz darajasi
+fn main_menu_text(pcs: usize, vol: u8) -> String {
+    format!("🎓 <b>Classroom Control</b>\n🖥 {} ta kompyuter · 🔊 {}%", pcs, vol)
+}
+
 fn programs_keyboard(
     all: &[String],
     allowed: &HashSet<String>,
@@ -111,12 +116,12 @@ fn programs_keyboard(
             InlineKeyboardButton::callback("🔊 Ovoz", "menu:vol"),
             InlineKeyboardButton::callback(
                 if exam_on { "🎓 Imtihon ✅" } else { "🎓 Imtihon ❌" },
-                "menu:exam",
+                if exam_on { "all:exam_off" } else { "all:exam_on" },
             ),
         ],
         vec![
             InlineKeyboardButton::callback("🖥 Kompyuterlar", "menu:computers"),
-            InlineKeyboardButton::callback("📊 Status", "status:refresh"),
+            InlineKeyboardButton::callback("📊 Holat", "status:refresh"),
         ],
     ])
 }
@@ -213,108 +218,126 @@ fn exam_keyboard(exam_on: bool) -> InlineKeyboardMarkup {
 fn computers_keyboard(
     slaves: &HashMap<String, bool>,
     master_ip: &str,
-    exam_on: bool,
+    _exam_on: bool,
     _monitor_on: bool,
-    sleep_on: bool,
+    _sleep_on: bool,
 ) -> InlineKeyboardMarkup {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
 
     let mut sorted_ips: Vec<&String> = slaves.keys().collect();
     sorted_ips.sort();
-
-    let mut pc_idx = 0;
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
     for ip in sorted_ips.iter() {
-        let label = if ip.as_str() == master_ip {
-            "🖥 Master".to_string()
-        } else {
-            pc_idx += 1;
-            format!("🖥 PC-{:02}", pc_idx)
-        };
-        row.push(InlineKeyboardButton::callback(label, format!("pc:{}", ip)));
+        row.push(InlineKeyboardButton::callback(
+            pc_label(slaves, master_ip, ip), format!("pc:{}", ip)));
         if row.len() == 3 { rows.push(row); row = Vec::new(); }
     }
     if !row.is_empty() { rows.push(row); }
 
+    rows.push(vec![InlineKeyboardButton::callback("── HAMMAGA ──", "ignore")]);
     rows.push(vec![
-        InlineKeyboardButton::callback("⛔ Hamma o'chir", "all:shutdown"),
-        InlineKeyboardButton::callback("🔄 Hamma restart", "all:restart"),
+        InlineKeyboardButton::callback("🔒 Bloklash", "all:block_input_on"),
+        InlineKeyboardButton::callback("🔓 Ochish", "all:block_input_off"),
     ]);
     rows.push(vec![
-        InlineKeyboardButton::callback(
-            if exam_on { "🎓 Imtihon ✅" } else { "🎓 Imtihon ❌" },
-            if exam_on { "all:exam_off" } else { "all:exam_on" },
-        ),
-        InlineKeyboardButton::callback(
-            if sleep_on { "💤 Uyqu ✅" } else { "💤 Uyqu ❌" },
-            if sleep_on { "all:sleep_off" } else { "all:sleep_on" },
-        ),
+        InlineKeyboardButton::callback("🔇 Ovozsiz", "all:mute"),
+        InlineKeyboardButton::callback("🔊 Ovozli", "all:unmute"),
     ]);
     rows.push(vec![
-        InlineKeyboardButton::callback("🔇 Mute", "all:mute"),
-        InlineKeyboardButton::callback("🔊 Unmute", "all:unmute"),
+        InlineKeyboardButton::callback("⚡ Quvvat ›", "menu:power"),
+        InlineKeyboardButton::callback("🛡 Himoya ›", "menu:protect"),
+        InlineKeyboardButton::callback("🧹 Tozalash ›", "menu:clean"),
     ]);
     rows.push(vec![
-        InlineKeyboardButton::callback("🔒 Blok", "all:block_input_on"),
-        InlineKeyboardButton::callback("🔓 Blokdan ochish", "all:block_input_off"),
+        InlineKeyboardButton::callback("🗑 Uninstall", "uninst:menu"),
+        InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
     ]);
-    rows.push(vec![
-        InlineKeyboardButton::callback("♻️ Reset ON", "all:full_reset_on"),
-        InlineKeyboardButton::callback("⛔ Reset OFF", "all:full_reset_off"),
-    ]);
-    rows.push(vec![
-        InlineKeyboardButton::callback("🔄 Hozir tozala", "all:full_reset_now"),
-    ]);
-    rows.push(vec![
-        InlineKeyboardButton::callback("🚫 EXE Blok", "all:exe_block_on"),
-        InlineKeyboardButton::callback("✅ EXE Ochish", "all:exe_block_off"),
-    ]);
-    rows.push(vec![
-        InlineKeyboardButton::callback("🗑️ O'chirish (uninstall)", "uninst:menu"),
-        InlineKeyboardButton::callback("⬅️ Menyu", "menu:programs"),
-    ]);
-
     InlineKeyboardMarkup::new(rows)
 }
 
+/// Kompyuter nomi: master — "🖥 Master", qolganlari IP tartibida "PC-01", "PC-02"...
+fn pc_label(slaves: &HashMap<String, bool>, master_ip: &str, ip: &str) -> String {
+    if ip == master_ip { return "🖥 Master".to_string(); }
+    let mut others: Vec<&String> = slaves.keys().filter(|k| k.as_str() != master_ip).collect();
+    others.sort();
+    match others.iter().position(|k| k.as_str() == ip) {
+        Some(i) => format!("PC-{:02}", i + 1),
+        None => ip.to_string(),
+    }
+}
+
 // =============================================
-// PC ACTIONS
+// HAMMAGA: ichki bo'limlar
 // =============================================
-fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
+/// sleep_on = kompyuterlarga uxlashga ruxsat berilgan
+fn power_keyboard(sleep_on: bool) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![
+        vec![
+            InlineKeyboardButton::callback("⛔ O'chirish", "all:shutdown"),
+            InlineKeyboardButton::callback("🔄 Qayta yoqish", "all:restart"),
+        ],
+        vec![InlineKeyboardButton::callback("🛑 O'chirishni bekor qilish", "all:cancel")],
+        vec![InlineKeyboardButton::callback(
+            if sleep_on { "☀️ Uxlamasin ❌" } else { "☀️ Uxlamasin ✅" },
+            if sleep_on { "all:sleep_off" } else { "all:sleep_on" },
+        )],
+        vec![InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers")],
+    ])
+}
+
+fn protect_keyboard(exam_on: bool, exe_block_on: bool) -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
         vec![InlineKeyboardButton::callback(
-            format!("🖥 {}", ip),
-            "ignore",
+            if exam_on { "🎓 Imtihon (AI saytlar blok) ✅" } else { "🎓 Imtihon (AI saytlar blok) ❌" },
+            if exam_on { "all:exam_off" } else { "all:exam_on" },
         )],
+        vec![InlineKeyboardButton::callback(
+            if exe_block_on { "🚫 O'rnatuvchi/o'yin blok ✅" } else { "🚫 O'rnatuvchi/o'yin blok ❌" },
+            if exe_block_on { "all:exe_block_off" } else { "all:exe_block_on" },
+        )],
+        vec![InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers")],
+    ])
+}
+
+/// next_boot_on = keyingi yoqilishda bir marta tozalash rejalashtirilgan
+fn clean_keyboard(next_boot_on: bool) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![
+        vec![InlineKeyboardButton::callback("🧹 Hozir tozalash", "all:full_reset_now")],
+        vec![InlineKeyboardButton::callback(
+            if next_boot_on { "♻️ Keyingi yoqilishda tozalash ✅" } else { "♻️ Keyingi yoqilishda tozalash ❌" },
+            if next_boot_on { "all:full_reset_off" } else { "all:full_reset_on" },
+        )],
+        vec![InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers")],
+    ])
+}
+
+// =============================================
+// PC ACTIONS (bitta kompyuter)
+// =============================================
+fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
+    let c = |a: &str| format!("cmd:{}:{}", ip, a);
+    InlineKeyboardMarkup::new(vec![
         vec![
-            InlineKeyboardButton::callback("⛔ Shutdown", format!("cmd:{}:shutdown", ip)),
-            InlineKeyboardButton::callback("🔄 Restart", format!("cmd:{}:restart", ip)),
-        ],
-        vec![InlineKeyboardButton::callback("\u{1F6D1} Bekor", format!("cmd:{}:cancel", ip))],
-        vec![
-            InlineKeyboardButton::callback("🔒 Bloklash", format!("cmd:{}:block_input_on", ip)),
-            InlineKeyboardButton::callback("🔓 Ochish", format!("cmd:{}:block_input_off", ip)),
+            InlineKeyboardButton::callback("🔒 Bloklash", c("block_input_on")),
+            InlineKeyboardButton::callback("🔓 Ochish", c("block_input_off")),
         ],
         vec![
-            InlineKeyboardButton::callback("🎓 Imtihon", format!("cmd:{}:exam_on", ip)),
-            InlineKeyboardButton::callback("🔓 Off", format!("cmd:{}:exam_off", ip)),
+            InlineKeyboardButton::callback("🎓 Imtihon yoq", c("exam_on")),
+            InlineKeyboardButton::callback("🎓 Imtihon o'chir", c("exam_off")),
         ],
         vec![
-            InlineKeyboardButton::callback("💤 Uyqu ON", format!("cmd:{}:sleep_on", ip)),
-            InlineKeyboardButton::callback("☀️ Uyqu OFF", format!("cmd:{}:sleep_off", ip)),
+            InlineKeyboardButton::callback("⛔ O'chir", c("shutdown")),
+            InlineKeyboardButton::callback("🔄 Restart", c("restart")),
+            InlineKeyboardButton::callback("🛑 Bekor", c("cancel")),
         ],
         vec![
-            InlineKeyboardButton::callback("♻️ Reset ON", format!("cmd:{}:full_reset_on", ip)),
-            InlineKeyboardButton::callback("⛔ Reset OFF", format!("cmd:{}:full_reset_off", ip)),
+            InlineKeyboardButton::callback("🧹 Tozalash", c("full_reset_now")),
+            InlineKeyboardButton::callback("🚫 EXE blok", c("exe_block_on")),
         ],
         vec![
-            InlineKeyboardButton::callback("🔄 Hozir tozala", format!("cmd:{}:full_reset_now", ip)),
-            InlineKeyboardButton::callback("🚫 EXE Blok ON", format!("cmd:{}:exe_block_on", ip)),
+            InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers"),
+            InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
         ],
-        vec![
-            InlineKeyboardButton::callback("✅ EXE Blok OFF", format!("cmd:{}:exe_block_off", ip)),
-        ],
-        vec![InlineKeyboardButton::callback("⬅️ Orqaga", "menu:computers")],
     ])
 }
 
@@ -378,12 +401,24 @@ fn cmd_result_keyboard(ip: &str) -> InlineKeyboardMarkup {
 // =============================================
 fn all_result_keyboard() -> InlineKeyboardMarkup {
     InlineKeyboardMarkup::new(vec![
-        vec![InlineKeyboardButton::callback("\u{1F6D1} Bekor qilish (30s)", "all:cancel")],
         vec![
-            InlineKeyboardButton::callback("🔄 Status", "status:refresh"),
-            InlineKeyboardButton::callback("⬅️ Menyu", "menu:programs"),
+            InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers"),
+            InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
         ],
     ])
+}
+
+/// "Hammaga" buyrug'idan keyin: o'chirish/restart bo'lsa — bekor qilish tugmasi ham
+fn all_done_keyboard(action: &str) -> InlineKeyboardMarkup {
+    let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    if matches!(action, "shutdown" | "restart") {
+        rows.push(vec![InlineKeyboardButton::callback("🛑 Bekor qilish (30s)", "all:cancel")]);
+    }
+    rows.push(vec![
+        InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers"),
+        InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
+    ]);
+    InlineKeyboardMarkup::new(rows)
 }
 
 // =============================================
@@ -864,9 +899,8 @@ if fname == "slave.exe" {
                     *exam.lock().unwrap(),
                 )
             };
-            let _ = bot.send_message(cid,
-                "🎓 <b>Classroom Control</b>\n\n\
-                Tugmalarni bosing — barcha o'quvchilarda o'zgaradi.")
+            let txt = main_menu_text(slaves.lock().unwrap().len(), *vol_state.lock().unwrap());
+            let _ = bot.send_message(cid, txt)
                 .parse_mode(ParseMode::Html).reply_markup(kb).await;
         }
         "/computers" => {
@@ -878,8 +912,8 @@ if fname == "slave.exe" {
                 return Ok(());
             }
             let kb = computers_keyboard(&map, &config.self_ip, *exam.lock().unwrap(), *en.lock().unwrap(), *sleep_state.lock().unwrap());
-            let _ = bot.send_message(cid, format!("🖥 Kompyuterlar ({} ta)", map.len()))
-                .reply_markup(kb).await;
+            let _ = bot.send_message(cid, format!("🖥 <b>Kompyuterlar</b> — {} ta\nBittasini tanlang yoki hammaga buyruq bering", map.len()))
+                .parse_mode(ParseMode::Html).reply_markup(kb).await;
         }
         "/status" => {
             let text = compute_status(&wl, &en, &exam, &slaves, &vol_state, &sleep_state, &config, false).await;
@@ -1129,7 +1163,31 @@ async fn handle_callback(
                 let w = wl.lock().unwrap();
                 programs_keyboard(&load_program_list(), &w, *en.lock().unwrap(), *exam.lock().unwrap())
             };
-            let _ = bot.edit_message_text(chat_id, msg_id, "🎓 <b>Classroom Control</b>\n\nTugmalarni bosing — barcha o'quvchilarda o'zgaradi.").parse_mode(ParseMode::Html).reply_markup(kb).await;
+            let txt = main_menu_text(slaves.lock().unwrap().len(), *vol_state.lock().unwrap());
+            let _ = bot.edit_message_text(chat_id, msg_id, txt).parse_mode(ParseMode::Html).reply_markup(kb).await;
+            return Ok(());
+        }
+        "menu:power" => {
+            let sl = *sleep_state.lock().unwrap();
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                "⚡ <b>Quvvat</b> — hammaga\n\n⛔ O'chirish va 🔄 qayta yoqish 30 soniyadan keyin bajariladi.")
+                .parse_mode(ParseMode::Html)
+                .reply_markup(power_keyboard(sl)).await;
+            return Ok(());
+        }
+        "menu:protect" => {
+            let ex = *exam.lock().unwrap();
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                "🛡 <b>Himoya</b> — hammaga\n\n🎓 Imtihon: ChatGPT, Claude, Gemini va boshqa AI saytlar yopiladi.\n🚫 Blok: o'rnatuvchilar, o'yinlar, torrent ishga tushmaydi.")
+                .parse_mode(ParseMode::Html)
+                .reply_markup(protect_keyboard(ex, exe_block_enabled())).await;
+            return Ok(());
+        }
+        "menu:clean" => {
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                "🧹 <b>Tozalash</b> — hammaga\n\n<i>Ish stoli, yuklamalar, hujjatlar va brauzer tarixi o'chadi.</i>")
+                .parse_mode(ParseMode::Html)
+                .reply_markup(clean_keyboard(full_reset_enabled())).await;
             return Ok(());
         }
         "menu:computers" => {
@@ -1141,8 +1199,8 @@ async fn handle_callback(
             }
             let kb = computers_keyboard(&map, &config.self_ip, *exam.lock().unwrap(), *en.lock().unwrap(), *sleep_state.lock().unwrap());
             let _ = bot.edit_message_text(chat_id, msg_id,
-                format!("🖥 Kompyuterlar ({} ta)", map.len()))
-                .reply_markup(kb).await;
+                format!("🖥 <b>Kompyuterlar</b> — {} ta\nBittasini tanlang yoki hammaga buyruq bering", map.len()))
+                .parse_mode(ParseMode::Html).reply_markup(kb).await;
             return Ok(());
         }
         "apps:scan" => {
@@ -1431,8 +1489,14 @@ let p: Vec<&str> = data.split(':').collect();
     // PC MENU
     if p.len() >= 2 && p[0] == "pc" {
         let ip = p[1];
-        let kb = pc_actions_keyboard(ip);
-        let _ = bot.edit_message_reply_markup(chat_id, msg_id).reply_markup(kb).await;
+        let name = {
+            let map = slaves.lock().unwrap();
+            pc_label(&map, &config.self_ip, ip)
+        };
+        let _ = bot.edit_message_text(chat_id, msg_id,
+            format!("🖥 <b>{}</b>\n<code>{}</code>", name, ip))
+            .parse_mode(ParseMode::Html)
+            .reply_markup(pc_actions_keyboard(ip)).await;
         return Ok(());
     }
 
@@ -1482,13 +1546,14 @@ let p: Vec<&str> = data.split(':').collect();
             "unmute" => "🔊 Ovoz yoqildi",
             "block_input_on" => "🔒 Klaviatura/sichqoncha bloklandi",
             "block_input_off" => "🔓 Blokdan ochildi",
-            "full_reset_on" => "♻️ Har yoqilganda tozalash YOQILDI",
-            "full_reset_off" => "⛔ Har yoqilganda tozalash O'CHIRILDI",
+            "full_reset_on" => "♻️ Keyingi yoqilishda tozalanadi",
+            "full_reset_off" => "♻️ Keyingi yoqilishdagi tozalash bekor qilindi",
             "full_reset_now" => "🧹 Tozalash boshlandi",
-            "exe_block_on" => "🚫 EXE blok YOQILDI",
-            "exe_block_off" => "✅ EXE blok O'CHIRILDI",
-            "sleep_on" => "💤 Uyqu YOQILDI",
-            "sleep_off" => "☀️ Uyqu O'CHIRILDI",
+            "exe_block_on" => "🚫 O'rnatuvchi/o'yin blok YOQILDI",
+            "exe_block_off" => "✅ O'rnatuvchi/o'yin blok O'CHIRILDI",
+            "sleep_on" => "😴 Uxlashga ruxsat berildi",
+            "sleep_off" => "☀️ Uxlamasin: YOQILDI",
+            "cancel" => "🛑 O'chirish/restart bekor qilindi",
             other => other,
         };
         // +1 — master'ning o'zi (unda buyruq to'g'ridan-to'g'ri bajariladi)
@@ -1497,7 +1562,7 @@ let p: Vec<&str> = data.split(':').collect();
             text.push_str(&format!("\n⚠️ {} tasi javob bermadi — yoqilgach 30 soniyada o'zi tenglashadi", total - ok_n));
         }
         let _ = bot.edit_message_text(chat_id, msg_id, text)
-            .reply_markup(all_result_keyboard()).await;
+            .reply_markup(all_done_keyboard(action)).await;
         return Ok(());
     }
 
