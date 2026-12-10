@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::collections::{HashSet, HashMap};
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -134,15 +134,9 @@ fn send_file_keyboard(slaves: &HashMap<String, bool>, master_ip: &str) -> Inline
     )]);
     let mut sorted_ips: Vec<&String> = slaves.keys().collect();
     sorted_ips.sort();
-    let mut pc_idx = 0;
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
     for ip in sorted_ips.iter() {
-        let label = if ip.as_str() == master_ip {
-            "🖥 Master".to_string()
-        } else {
-            pc_idx += 1;
-            format!("🖥 PC-{:02}", pc_idx)
-        };
+        let label = pc_label(slaves, master_ip, ip);
         row.push(InlineKeyboardButton::callback(label, format!("sendf:{}", ip)));
         if row.len() == 3 { rows.push(row); row = Vec::new(); }
     }
@@ -248,6 +242,7 @@ fn computers_keyboard(
         InlineKeyboardButton::callback("🛡 Himoya ›", "menu:protect"),
         InlineKeyboardButton::callback("🧹 Tozalash ›", "menu:clean"),
     ]);
+    rows.push(vec![InlineKeyboardButton::callback("📤 Fayl yuborish", "menu:sendhelp")]);
     rows.push(vec![
         InlineKeyboardButton::callback("🗑 Uninstall", "uninst:menu"),
         InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
@@ -255,8 +250,65 @@ fn computers_keyboard(
     InlineKeyboardMarkup::new(rows)
 }
 
-/// Kompyuter nomi: master — "🖥 Master", qolganlari IP tartibida "PC-01", "PC-02"...
+// =============================================
+// KOMPYUTER NOMLARI (botdan beriladi, names.json da saqlanadi)
+// =============================================
+static PC_NAMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// ip -> (mac, Windows kompyuter nomi) — slave ro'yxatdan o'tganda to'ldiriladi
+static PC_INFO: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
+
+fn names_path() -> std::path::PathBuf { install_dir().join("names.json") }
+
+fn pc_names() -> &'static Mutex<HashMap<String, String>> {
+    PC_NAMES.get_or_init(|| Mutex::new(
+        fs::read_to_string(names_path()).ok()
+            .and_then(|c| serde_json::from_str(&c).ok())
+            .unwrap_or_default()))
+}
+
+fn pc_info() -> &'static Mutex<HashMap<String, (String, String)>> {
+    PC_INFO.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Nom kaliti: MAC (IP o'zgarsa ham nom saqlanib qoladi), bo'lmasa IP; master uchun "master"
+fn name_key(ip: &str, master_ip: &str) -> String {
+    if ip == master_ip { return "master".into(); }
+    let mac = pc_info().lock().unwrap().get(ip).map(|(m, _)| m.clone()).unwrap_or_default();
+    if mac.is_empty() || mac == "00:00:00:00:00:00" { ip.to_string() } else { mac }
+}
+
+fn custom_name(ip: &str, master_ip: &str) -> Option<String> {
+    let k = name_key(ip, master_ip);
+    pc_names().lock().unwrap().get(&k).cloned()
+}
+
+fn save_pc_name(ip: &str, master_ip: &str, name: Option<String>) {
+    let k = name_key(ip, master_ip);
+    let mut n = pc_names().lock().unwrap();
+    match name {
+        Some(v) => { n.insert(k, v); }
+        None => { n.remove(&k); }
+    }
+    if let Ok(j) = serde_json::to_string_pretty(&*n) {
+        let _ = fs::create_dir_all(install_dir());
+        let _ = fs::write(names_path(), j);
+    }
+}
+
+fn windows_name(ip: &str) -> String {
+    pc_info().lock().unwrap().get(ip).map(|(_, h)| h.clone()).unwrap_or_default()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Kompyuter nomi: o'qituvchi bergan nom; bo'lmasa master — "🖥 Master",
+/// qolganlari IP tartibida "PC-01", "PC-02"...
 fn pc_label(slaves: &HashMap<String, bool>, master_ip: &str, ip: &str) -> String {
+    if let Some(n) = custom_name(ip, master_ip) {
+        return if ip == master_ip { format!("🖥 {}", n) } else { n };
+    }
     if ip == master_ip { return "🖥 Master".to_string(); }
     let mut others: Vec<&String> = slaves.keys().filter(|k| k.as_str() != master_ip).collect();
     others.sort();
@@ -334,6 +386,7 @@ fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
             InlineKeyboardButton::callback("🧹 Tozalash", c("full_reset_now")),
             InlineKeyboardButton::callback("🚫 EXE blok", c("exe_block_on")),
         ],
+        vec![InlineKeyboardButton::callback("✏️ Nom berish", format!("ren:{}", ip))],
         vec![
             InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers"),
             InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
@@ -456,12 +509,14 @@ fn uninstall_confirm_keyboard(action: &str) -> InlineKeyboardMarkup {
     ])
 }
 
-fn uninstall_slave_list_keyboard(slaves: &HashMap<String, bool>) -> InlineKeyboardMarkup {
+fn uninstall_slave_list_keyboard(slaves: &HashMap<String, bool>, master_ip: &str) -> InlineKeyboardMarkup {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    for ip in slaves.keys() {
+    let mut ips: Vec<&String> = slaves.keys().collect();
+    ips.sort();
+    for ip in ips {
         row.push(InlineKeyboardButton::callback(
-            format!("🗑️ {}", ip),
+            format!("🗑️ {}", pc_label(slaves, master_ip, ip)),
             format!("uninst_slave:{}", ip),
         ));
         if row.len() == 2 { rows.push(row); row = Vec::new(); }
@@ -532,6 +587,8 @@ async fn start_http(
             }
             if let Some(ip) = b["ip"].as_str() {
                 let mac = b["mac"].as_str().unwrap_or("").to_string();
+                let host = b["hostname"].as_str().unwrap_or("").to_string();
+                pc_info().lock().unwrap().insert(ip.to_string(), (mac.clone(), host));
                 if !mac.is_empty() {
                     let old_ip = {
                         let mut m = macs.lock().unwrap();
@@ -887,6 +944,29 @@ if fname == "slave.exe" {
         }
     }
 
+    // NOM BERISH: "✏️ Yangi nom yozing" xabariga javob
+    if let (Some(reply), Some(t)) = (msg.reply_to_message(), msg.text()) {
+        if let Some(rt) = reply.text() {
+            if rt.starts_with("✏️ Yangi nom yozing") {
+                if let Some(ip) = rt.lines().find_map(|l| l.strip_prefix("IP: ")).map(|s| s.trim().to_string()) {
+                    let t = t.trim();
+                    let new_name: Option<String> = if t.is_empty() || t == "-" { None } else {
+                        Some(t.chars().filter(|c| !c.is_control()).take(20).collect())
+                    };
+                    let removed = new_name.is_none();
+                    save_pc_name(&ip, &config.self_ip, new_name);
+                    let map = slaves.lock().unwrap().clone();
+                    let label = pc_label(&map, &config.self_ip, &ip);
+                    let txt = if removed { format!("✅ Nom olib tashlandi: {} ({})", label, ip) }
+                              else { format!("✅ Saqlandi: {} ({})", label, ip) };
+                    let kb = computers_keyboard(&map, &config.self_ip, false, false, false);
+                    let _ = bot.send_message(cid, txt).reply_markup(kb).await;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     let text = match msg.text() { Some(t) => t.trim(), None => return Ok(()) };
     match text {
         "/start" | "/help" | "/programs" => {
@@ -1122,7 +1202,7 @@ async fn handle_callback(
                     .reply_markup(no_slaves_keyboard()).await;
                 return Ok(());
             }
-            let kb = uninstall_slave_list_keyboard(&map);
+            let kb = uninstall_slave_list_keyboard(&map, &config.self_ip);
             let _ = bot.edit_message_text(chat_id, msg_id,
                 "🗑️ Qaysi Slaveni o'chirish?")
                 .reply_markup(kb).await;
@@ -1188,6 +1268,19 @@ async fn handle_callback(
                 "🧹 <b>Tozalash</b> — hammaga\n\n<i>Ish stoli, yuklamalar, hujjatlar va brauzer tarixi o'chadi.</i>")
                 .parse_mode(ParseMode::Html)
                 .reply_markup(clean_keyboard(full_reset_enabled())).await;
+            return Ok(());
+        }
+        "menu:sendhelp" => {
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                "📤 <b>Fayl yuborish</b>\n\n\
+                1. Shu chatga faylni yuboring: 📎 → <b>Fayl</b> (Word, PDF, rasm, taqdimot...)\n\
+                2. Bot so'raydi: qaysi kompyuterlarga?\n\
+                3. <b>🖥 Hammasiga</b> yoki kerakli kompyuterni tanlang\n\n\
+                📂 Fayl o'quvchilarning <b>ish stoliga</b> tushadi.\n\
+                ⚠️ 20 MB gacha. Rasmni \"Foto\" emas, <b>Fayl</b> qilib yuboring.\n\
+                🧹 Tozalash bosilsa, ish stolidagi fayllar ham o'chadi.")
+                .parse_mode(ParseMode::Html)
+                .reply_markup(all_result_keyboard()).await;
             return Ok(());
         }
         "menu:computers" => {
@@ -1324,6 +1417,20 @@ let progs = load_program_list();
         return Ok(());
     }
 
+
+    // NOM BERISH: o'qituvchidan yangi nomni so'raymiz (javob handle_message da)
+    if let Some(ip) = data.strip_prefix("ren:") {
+        let cur = {
+            let map = slaves.lock().unwrap();
+            pc_label(&map, &config.self_ip, ip)
+        };
+        let _ = bot.send_message(chat_id, format!(
+            "✏️ Yangi nom yozing — {}\nIP: {}\n\n\
+            Shu xabarga javob qilib yozing (masalan: Parta 3, Oxirgi qator).\n\
+            Nomni olib tashlash uchun: -", cur, ip))
+            .reply_markup(ReplyMarkup::ForceReply(ForceReply::new())).await;
+        return Ok(());
+    }
 
     // FAYL YUBORISH (ish stoliga)
     if let Some(target) = data.strip_prefix("sendf:") {
@@ -1493,8 +1600,11 @@ let p: Vec<&str> = data.split(':').collect();
             let map = slaves.lock().unwrap();
             pc_label(&map, &config.self_ip, ip)
         };
+        let host = windows_name(ip);
+        let host_line = if host.is_empty() { String::new() }
+            else { format!("\n💻 Windows nomi: {}", html_escape(&host)) };
         let _ = bot.edit_message_text(chat_id, msg_id,
-            format!("🖥 <b>{}</b>\n<code>{}</code>", name, ip))
+            format!("🖥 <b>{}</b>\n<code>{}</code>{}", html_escape(&name), ip, host_line))
             .parse_mode(ParseMode::Html)
             .reply_markup(pc_actions_keyboard(ip)).await;
         return Ok(());
