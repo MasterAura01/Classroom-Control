@@ -1032,12 +1032,25 @@ fn clear_browser_history_silent() {
 // EXAM MODE
 // =============================================
 const AI_SITES: &[&str] = &[
-    "chatgpt.com","chat.openai.com","openai.com",
+    "chatgpt.com","chat.openai.com","openai.com","oaiusercontent.com",
     "claude.ai","anthropic.com",
-    "gemini.google.com","bard.google.com",
-    "copilot.microsoft.com","perplexity.ai",
-    "you.com","poe.com","character.ai",
+    "gemini.google.com","bard.google.com","aistudio.google.com","notebooklm.google.com",
+    "copilot.microsoft.com","copilot.cloud.microsoft","perplexity.ai",
+    "you.com","poe.com","character.ai","pi.ai",
     "deepseek.com","chat.deepseek.com",
+    "grok.com","x.ai","meta.ai","mistral.ai","chat.mistral.ai",
+    "kimi.com","kimi.moonshot.cn","qwen.ai","chat.qwen.ai","qianwen.com",
+    "chat.z.ai","duck.ai","phind.com","blackbox.ai","huggingface.co",
+    "alice.yandex.ru","giga.chat","gigachat.ru",
+];
+
+/// Brauzer siyosati (URLBlocklist) uchun qo'shimcha — sayt ichidagi AI bo'limlari.
+/// Format: host/yo'l?parametr — https://chromium.org/administrators/url-blocklist-filter-format
+const AI_URLS_EXTRA: &[&str] = &[
+    // Google "Режим ИИ" / AI Mode — google.com/search?...&udm=50
+    "google.com/search?udm=50", "google.uz/search?udm=50", "google.ru/search?udm=50",
+    "bing.com/chat", "bing.com/copilotsearch", "x.com/i/grok", "duckduckgo.com/?ia=chat",
+    "ya.ru/alice", "ya.ru/neuro", "yandex.ru/neuro", "yandex.uz/neuro",
 ];
 
 const AI_PROCESSES: &[&str] = &[
@@ -1067,6 +1080,7 @@ pub fn block_ai_sites() {
     let _ = std::process::Command::new("ipconfig").arg("/flushdns")
         .creation_flags(CREATE_NO_WINDOW).output();
     write_log("AI sites BLOCKED");
+    apply_exam_browser_policies();
 }
 
 pub fn unblock_ai_sites() {
@@ -1082,6 +1096,115 @@ pub fn unblock_ai_sites() {
     let _ = std::process::Command::new("ipconfig").arg("/flushdns")
         .creation_flags(CREATE_NO_WINDOW).output();
     write_log("AI sites UNBLOCKED");
+    remove_exam_browser_policies();
+}
+
+// =============================================
+// IMTIHON: BRAUZER SIYOSATLARI (Chrome, Edge, Yandex)
+// =============================================
+// hosts fayl yetarli emas: Google "Режим ИИ", "Спросить Gemini" tugmasi,
+// Edge Copilot — bular google.com / bing.com ichida ishlaydi.
+// Shuning uchun brauzerning rasmiy korporativ siyosatlari yoziladi:
+//   - URLBlocklist: AI saytlar va AI bo'limlar ochilmaydi (yangi tab ham, inkognito ham);
+//   - AI tugmalari (AI Mode, Gemini, Copilot yon paneli) o'chiriladi;
+//   - DNS-over-HTTPS o'chiriladi — hosts blok chetlab o'tilmasin.
+// Imtihon o'chirilganda faqat O'ZIMIZ yozgan qiymatlar olib tashlanadi / eski holiga qaytadi.
+
+const BROWSER_POLICY_ROOTS: &[&str] = &[
+    "HKLM\\SOFTWARE\\Policies\\Google\\Chrome",
+    "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge",
+    "HKLM\\SOFTWARE\\Policies\\YandexBrowser",
+];
+
+/// (qaysi brauzer — kalit nomida bo'lishi kerak, nom, turi, qiymat)
+const EXAM_POLICY_VALUES: &[(&str, &str, &str, &str)] = &[
+    ("Google", "GenAiDefaultSettings", "REG_DWORD", "2"),   // Chrome'dagi barcha AI funksiyalar
+    ("Google", "AIModeSettings", "REG_DWORD", "1"),         // "Режим ИИ" tugmasi
+    ("Google", "GeminiSettings", "REG_DWORD", "1"),         // "Спросить Gemini"
+    ("Edge", "HubsSidebarEnabled", "REG_DWORD", "0"),       // Copilot yon paneli
+    ("Edge", "Microsoft365CopilotChatIconEnabled", "REG_DWORD", "0"),
+    ("", "DnsOverHttpsMode", "REG_SZ", "off"),
+];
+
+fn exam_policy_record() -> PathBuf { install_dir().join("exam_policies.txt") }
+
+fn reg_run(args: &[&str]) -> Option<String> {
+    std::process::Command::new("reg").args(args)
+        .creation_flags(CREATE_NO_WINDOW).output().ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+/// `reg query` qatoridan (nom, turi, qiymat). DWORD qiymat o'nlik songa o'tkaziladi.
+fn parse_reg_line(line: &str) -> Option<(String, String, String)> {
+    let mut it = line.split_whitespace();
+    let name = it.next()?.to_string();
+    let ty = it.next()?.to_string();
+    if !ty.starts_with("REG_") { return None; }
+    let mut data = it.collect::<Vec<_>>().join(" ");
+    if ty == "REG_DWORD" {
+        if let Ok(v) = u32::from_str_radix(data.trim_start_matches("0x"), 16) { data = v.to_string(); }
+    }
+    Some((name, ty, data))
+}
+
+fn reg_get(key: &str, name: &str) -> Option<(String, String)> {
+    let out = reg_run(&["query", key, "/v", name])?;
+    out.lines().filter_map(parse_reg_line)
+        .find(|(n, _, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, t, d)| (t, d))
+}
+
+pub fn apply_exam_browser_policies() {
+    if exam_policy_record().exists() { return; } // allaqachon qo'yilgan
+    let mut urls: Vec<String> = AI_SITES.iter().map(|s| s.to_string()).collect();
+    urls.extend(AI_URLS_EXTRA.iter().map(|s| s.to_string()));
+
+    let mut rec: Vec<String> = Vec::new();
+    for &root in BROWSER_POLICY_ROOTS {
+        // 1) URLBlocklist — mavjud ro'yxat oxiriga qo'shamiz (1, 2, 3 ... ketma-ket bo'lishi shart)
+        let list_key = format!("{}\\URLBlocklist", root);
+        let existing: Vec<(String, String, String)> = reg_run(&["query", &list_key])
+            .map(|o| o.lines().filter_map(parse_reg_line).collect())
+            .unwrap_or_default();
+        let mut n: u32 = existing.iter().filter_map(|(nm, _, _)| nm.parse::<u32>().ok()).max().unwrap_or(0);
+        for u in &urls {
+            if existing.iter().any(|(_, _, d)| d.eq_ignore_ascii_case(u)) { continue; }
+            n += 1;
+            let name = n.to_string();
+            if reg_run(&["add", &list_key, "/v", &name, "/t", "REG_SZ", "/d", u, "/f"]).is_some() {
+                rec.push(format!("L|{}|{}", list_key, name));
+            }
+        }
+        // 2) AI tugmalarini o'chirish
+        for &(filter, name, ty, data) in EXAM_POLICY_VALUES {
+            if !root.contains(filter) { continue; }
+            let prev = reg_get(root, name).map(|(t, d)| format!("{}|{}", t, d)).unwrap_or_default();
+            if reg_run(&["add", root, "/v", name, "/t", ty, "/d", data, "/f"]).is_some() {
+                rec.push(format!("V|{}|{}|{}", root, name, prev));
+            }
+        }
+    }
+    let _ = fs::write(exam_policy_record(), rec.join("\n"));
+    write_log(&format!("Brauzer siyosatlari: AI bloklandi ({} ta yozuv)", rec.len()));
+}
+
+pub fn remove_exam_browser_policies() {
+    let Ok(text) = fs::read_to_string(exam_policy_record()) else { return };
+    for line in text.lines() {
+        let parts: Vec<&str> = line.splitn(5, '|').collect();
+        match parts.as_slice() {
+            &["L", key, name] => { let _ = reg_run(&["delete", key, "/v", name, "/f"]); }
+            &["V", key, name, ty, data] if !ty.is_empty() => {
+                // oldin boshqa qiymat bor edi — qaytaramiz
+                let _ = reg_run(&["add", key, "/v", name, "/t", ty, "/d", data, "/f"]);
+            }
+            &["V", key, name, ..] => { let _ = reg_run(&["delete", key, "/v", name, "/f"]); }
+            _ => {}
+        }
+    }
+    let _ = fs::remove_file(exam_policy_record());
+    write_log("Brauzer siyosatlari: imtihon bloklari olib tashlandi");
 }
 
 pub fn kill_ai_processes() {

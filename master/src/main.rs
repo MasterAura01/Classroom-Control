@@ -1834,6 +1834,12 @@ async fn main() {
         });
 
         let bot = Bot::new(token);
+        // Master o'chiq paytida botga bosilgan eski tugma/xabarlar bajarilmasin
+        // (Telegram ularni 24 soatgacha saqlaydi — masalan, kechagi "Hammasini o'chirish")
+        match bot.delete_webhook().drop_pending_updates(true).await {
+            Ok(_) => write_log("Bot: eski (kutilayotgan) xabarlar tashlab yuborildi"),
+            Err(e) => write_log(&format!("Bot: eski xabarlarni tozalab bo'lmadi: {}", e)),
+        }
         let s1 = state.clone();
         let s2 = state.clone();
         let handler = dptree::entry()
