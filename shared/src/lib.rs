@@ -311,34 +311,27 @@ pub fn is_another_instance(exe_name: &str) -> bool {
     })
 }
 
-/// Avtoishga tushirish vazifasini yaratish va to'g'ri sozlash.
-/// `schtasks` standarti: faqat zaryadda ishga tushadi va 72 soatdan keyin o'ldiradi —
-/// ikkalasini ham o'chiramiz, keyin vazifani ishga tushiramiz.
+/// Avtoishga tushirish vazifasi: Windows'ga KIM kirsa ham (o'qituvchi yoki o'quvchi hisobi)
+/// dastur o'sha foydalanuvchi nomidan, eng yuqori huquq bilan ishga tushadi.
+/// Shuningdek: batareyada ham ishlaydi, 72 soatlik cheklov yo'q, ikkinchi nusxa ochilmaydi.
 pub fn install_task(task_name: &str, target: &std::path::Path) {
-    let created = std::process::Command::new("schtasks").args([
-        "/create", "/tn", task_name,
-        "/tr", &format!("\"{}\"", target.display()),
-        "/sc", "onlogon", "/rl", "highest", "/f"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    match &created {
-        Ok(o) if o.status.success() => write_log(&format!("Vazifa yaratildi: {}", task_name)),
-        Ok(o) => write_log(&format!("XATO: vazifa yaratilmadi ({}): {}", task_name,
-            String::from_utf8_lossy(&o.stderr).trim())),
-        Err(e) => write_log(&format!("XATO: schtasks: {}", e)),
-    }
-
+    // S-1-5-32-545 = "Users" guruhi (barcha hisoblar unga kiradi; nomi tilga bog'liq emas)
     let script = format!(
-        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
-         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; \
-         Set-ScheduledTask -TaskName '{}' -Settings $s -ErrorAction Stop | Out-Null",
-        task_name);
+        "$a = New-ScheduledTaskAction -Execute '{exe}'; \
+         $t = New-ScheduledTaskTrigger -AtLogOn; \
+         $p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest; \
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
+              -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; \
+         Register-ScheduledTask -TaskName '{name}' -Action $a -Trigger $t -Principal $p -Settings $s \
+              -Force -ErrorAction Stop | Out-Null",
+        exe = target.display(), name = task_name);
     match std::process::Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW).output()
     {
         Ok(o) if o.status.success() =>
-            write_log("Vazifa sozlandi: batareyada ham ishlaydi, vaqt cheklovi yo'q"),
-        Ok(o) => write_log(&format!("XATO: vazifa sozlanmadi: {}",
+            write_log(&format!("Vazifa yaratildi: {} (barcha hisoblar, batareyada ham, vaqt cheklovsiz)", task_name)),
+        Ok(o) => write_log(&format!("XATO: vazifa yaratilmadi ({}): {}", task_name,
             String::from_utf8_lossy(&o.stderr).trim())),
         Err(e) => write_log(&format!("XATO: powershell: {}", e)),
     }

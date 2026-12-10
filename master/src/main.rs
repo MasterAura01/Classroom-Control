@@ -1699,6 +1699,10 @@ async fn main() {
         }
         panel::init_panel_token();
         unfreeze_on_start();
+        // Oddiy (admin bo'lmagan) hisobda: hosts, registry, firewall, blok ishlamaydi
+        if !is_admin() {
+            write_log("OGOHLANTIRISH: Master admin huquqisiz ishlayapti — bu Windows hisobi Administratorlar guruhida emas. Nazorat, imtihon va blok to'liq ishlamaydi.");
+        }
         // Firewall: kiruvchi ulanishlarga ruxsat (faqat mahalliy tarmoq)
         let _ = tokio::task::spawn_blocking(|| ensure_firewall("Master")).await;
         let token = DEFAULT_BOT_TOKEN.to_string();
