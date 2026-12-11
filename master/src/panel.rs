@@ -169,8 +169,18 @@ fn is_local(addr: Option<SocketAddr>) -> bool {
     addr.map(|a| a.ip().is_loopback()).unwrap_or(false)
 }
 
-/// Himoya: faqat 127.0.0.1 dan va to'g'ri token bilan
+/// Himoya: 127.0.0.1 + to'g'ri token + administrator kodi bilan ochilgan sessiya
 fn auth() -> impl Filter<Extract = (), Error = warp::Rejection> + Clone {
+    auth_local()
+        .and(warp::header::optional::<String>("X-Session"))
+        .and_then(|s: Option<String>| async move {
+            if botcfg::session_ok(s.as_deref()) { Ok(()) } else { Err(warp::reject::custom(Unauthorized)) }
+        })
+        .untuple_one()
+}
+
+/// Faqat 127.0.0.1 dan va to'g'ri token bilan (kirish oynasi uchun — kodsiz)
+fn auth_local() -> impl Filter<Extract = (), Error = warp::Rejection> + Clone {
     warp::addr::remote()
         .and(warp::header::optional::<String>("X-Panel-Token"))
         .and_then(|addr: Option<SocketAddr>, tok: Option<String>| async move {
@@ -415,7 +425,7 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(warp::reply::json(&api_scan(&st).await))
         });
 
-    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update).or(sites).or(screen).or(blocklist).or(scenario).or(evlist)
+    page.or(admin_routes()).or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update).or(sites).or(screen).or(blocklist).or(scenario).or(evlist)
 }
 
 // ---------------------------------------------
@@ -640,4 +650,91 @@ async fn api_scan(st: &AppState) -> serde_json::Value {
     let n = load_program_list().len();
     serde_json::json!({"ok": true,
         "text": format!("Dasturlar: {} ta. Javob berdi: {}, javob bermadi: {}", n, ok + 1, fail)})
+}
+
+// ---------------------------------------------
+// Kirish (administrator kodi) va Telegram bot sozlamalari
+// ---------------------------------------------
+fn jr(ok: bool, text: impl Into<String>) -> warp::reply::Json {
+    warp::reply::json(&serde_json::json!({"ok": ok, "text": text.into()}))
+}
+fn res(r: Result<String, String>) -> warp::reply::Json {
+    match r { Ok(t) => jr(true, t), Err(e) => jr(false, e) }
+}
+fn sess_reply(r: Result<String, String>) -> warp::reply::Json {
+    match r {
+        Ok(sess) => warp::reply::json(&serde_json::json!({"ok": true, "session": sess})),
+        Err(e) => jr(false, e),
+    }
+}
+fn s_of(b: &serde_json::Value, k: &str) -> String { b[k].as_str().unwrap_or("").to_string() }
+
+fn admin_routes() -> warp::filters::BoxedFilter<(warp::reply::Json,)> {
+    let auth_state = warp::get()
+        .and(warp::path!("api" / "auth"))
+        .and(auth_local())
+        .and(warp::header::optional::<String>("X-Session"))
+        .map(|s: Option<String>| warp::reply::json(&serde_json::json!({
+            "has_code": botcfg::has_code(),
+            "ok": botcfg::session_ok(s.as_deref()),
+            "locked": botcfg::locked_secs(),
+        })));
+    let login = warp::post()
+        .and(warp::path!("api" / "login"))
+        .and(auth_local())
+        .and(warp::body::json::<serde_json::Value>())
+        .map(|b: serde_json::Value| sess_reply(botcfg::login(&s_of(&b, "code"))));
+    let setup = warp::post()
+        .and(warp::path!("api" / "setup_code"))
+        .and(auth_local())
+        .and(warp::body::json::<serde_json::Value>())
+        .map(|b: serde_json::Value| sess_reply(botcfg::setup(&s_of(&b, "code"))));
+    let logout = warp::post()
+        .and(warp::path!("api" / "logout"))
+        .and(auth())
+        .and(warp::header::optional::<String>("X-Session"))
+        .map(|s: Option<String>| {
+            if let Some(s) = s { botcfg::logout(&s); }
+            jr(true, "Panel qulflandi")
+        });
+    let change = warp::post()
+        .and(warp::path!("api" / "change_code"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .map(|b: serde_json::Value| res(botcfg::change(&s_of(&b, "old"), &s_of(&b, "new"))));
+    let bot_get = warp::get()
+        .and(warp::path!("api" / "bot"))
+        .and(auth())
+        .map(|| {
+            let (status, name) = botcfg::status();
+            warp::reply::json(&serde_json::json!({
+                "token": botcfg::masked(), "status": status, "bot": name, "admins": botcfg::admins(),
+            }))
+        });
+    let bot_token = warp::post()
+        .and(warp::path!("api" / "bot" / "token"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .map(|b: serde_json::Value| res(botcfg::set_token(&s_of(&b, "token"))));
+    let bot_admin = warp::post()
+        .and(warp::path!("api" / "bot" / "admin"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .map(|b: serde_json::Value| {
+            let id = b["id"].as_u64()
+                .or_else(|| b["id"].as_str().and_then(|s| s.trim().parse().ok()))
+                .unwrap_or(0);
+            match b["action"].as_str() {
+                Some("remove") => res(botcfg::remove_admin(id)),
+                _ => res(botcfg::add_admin(id, &s_of(&b, "name"))),
+            }
+        });
+    auth_state.or(login).unify()
+        .or(setup).unify()
+        .or(logout).unify()
+        .or(change).unify()
+        .or(bot_get).unify()
+        .or(bot_token).unify()
+        .or(bot_admin).unify()
+        .boxed()
 }

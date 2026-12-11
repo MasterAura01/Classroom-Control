@@ -157,6 +157,23 @@
   .toast.err { background: var(--red); }
   #lost { display: none; position: fixed; inset: 0; background: rgba(243,245,249,.96); z-index: 40; align-items: center; justify-content: center; text-align: center; font-size: 16px; color: #141a26; }
   #lost.show { display: flex; }
+  #login { position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center;
+    background: radial-gradient(1200px 600px at 20% 0%, #24305a 0%, #121826 55%, #0c111c 100%); }
+  #login.show { display: flex; }
+  .lbox { width: 360px; max-width: 92vw; background: var(--card); border-radius: 18px; padding: 28px 26px 22px; box-shadow: 0 30px 70px -20px rgba(0,0,0,.6); text-align: center; }
+  .lbox .lg { width: 54px; height: 54px; border-radius: 15px; background: linear-gradient(135deg, #3366ff, #7c3aed); display: grid; place-items: center; font-size: 26px; margin: 0 auto 12px; }
+  .lbox h3 { margin: 0; font-size: 19px; } .lbox p { margin: 4px 0 16px; color: var(--muted); font-size: 13px; }
+  .lbox input { width: 100%; font-size: 17px; padding: 11px 13px; text-align: center; letter-spacing: .12em; margin-bottom: 9px; }
+  .lbox button { width: 100%; padding: 11px; font-size: 15px; margin-top: 2px; }
+  .lbox .err { color: var(--red); font-size: 13px; min-height: 19px; margin-top: 8px; }
+  .lbox .hint { color: var(--muted); font-size: 11.5px; margin-top: 10px; line-height: 1.5; }
+  .adm { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--line); }
+  .adm:last-child { border-bottom: 0; }
+  .adm i { width: 32px; height: 32px; border-radius: 50%; background: var(--soft); display: grid; place-items: center; font-style: normal; flex: none; }
+  .adm .nm { flex: 1; min-width: 0; } .adm .nm small { color: var(--muted); display: block; font-size: 12px; }
+  .admins { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; }
+  .bstat { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--soft); margin-bottom: 10px; font-size: 13px; }
+  .me .lk { cursor: pointer; font-size: 15px; margin-left: 6px; }
   @media (max-width: 1100px) { .home { flex-direction: column; } .home .side { width: 100%; } .stats { grid-template-columns: repeat(2, 1fr); } .two { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -175,7 +192,7 @@
     <a data-p="settings">⚙️ Sozlamalar</a>
   </nav>
   <div class="grow"></div>
-  <div class="me"><i>👨‍🏫</i><div><b id="meName">—</b><br><span id="meIp"></span></div><span class="th" id="themeBtn" title="Qorong'i / yorug'">🌙</span></div>
+  <div class="me"><i>👨‍🏫</i><div><b id="meName">—</b><br><span id="meIp"></span></div><span class="th" id="themeBtn" title="Qorong'i / yorug'">🌙</span><span class="lk" onclick="lockPanel()" title="Panelni qulflash">🔒</span></div>
 </aside>
 
 <main>
@@ -353,6 +370,33 @@
           <label class="sw"><input type="checkbox" id="tDark" onchange="setTheme(this.checked)"><span></span></label></div>
         <div class="row" style="margin-top:12px"><button class="danger" onclick="uninstallMaster()">🗑 Master dasturini o'chirish</button></div>
       </div>
+      <div class="card">
+        <h2>🤖 Telegram bot</h2>
+        <div class="bstat" id="botStat">…</div>
+        <div class="row"><span class="lbl">🔑 Bot tokeni</span><span id="tokNow" class="muted"></span></div>
+        <div class="row">
+          <input type="password" id="tokIn" placeholder="123456789:AAE…  (BotFather'dan)" style="flex:1" autocomplete="off">
+          <button onclick="var i=$('tokIn');i.type=i.type==='password'?'text':'password'">👁</button>
+          <button class="pri" onclick="saveToken()">💾 Saqlash</button>
+          <button class="danger" onclick="delToken()">🗑</button>
+        </div>
+        <div class="grp muted" style="font-size:12px;margin:12px 0 6px">👥 Adminlar — botdan foydalana oladiganlar</div>
+        <div class="admins" id="admins"></div>
+        <div class="row">
+          <input type="text" id="admId" placeholder="Telegram ID (raqam)" inputmode="numeric" style="width:170px">
+          <input type="text" id="admName" placeholder="Ism (masalan: Azimjon)" maxlength="40" style="flex:1">
+          <button class="pri" onclick="addAdmin()">➕ Qo'shish</button>
+        </div>
+        <p class="muted" style="margin:4px 0 0;font-size:12px">ID'ni bilish uchun odam Telegram'da <b>@userinfobot</b> ga /start yozadi. Qo'shilgandan keyin u botga /start yozsin.</p>
+      </div>
+      <div class="card">
+        <h2>🔐 Administrator kodi</h2>
+        <div class="row"><span class="lbl">Hozirgi kod</span><input type="password" id="cOld" style="flex:1" autocomplete="off"></div>
+        <div class="row"><span class="lbl">Yangi kod</span><input type="password" id="cNew" style="flex:1" autocomplete="new-password"></div>
+        <div class="row"><span class="lbl">Yangi kod (takror)</span><input type="password" id="cNew2" style="flex:1" autocomplete="new-password"></div>
+        <div class="row"><button class="pri" onclick="changeCode()">💾 Kodni o'zgartirish</button><button onclick="lockPanel()">🔒 Panelni qulflash</button></div>
+        <p class="muted" style="margin:4px 0 0;font-size:12px">Kod esdan chiqsa — botga <b>/kod</b> yuboring: kod o'chadi va panel ochilganda yangisini o'rnatasiz.</p>
+      </div>
     </div>
   </section>
 </main>
@@ -396,6 +440,19 @@
   <div class="stage"><img id="vImg" alt=""></div>
 </div>
 
+<div id="login">
+  <form class="lbox" onsubmit="doLogin(event)">
+    <div class="lg">🏫</div>
+    <h3>Classroom Control</h3>
+    <p id="lSub">Administrator kodini kiriting</p>
+    <input type="password" id="lCode" placeholder="Kod" autocomplete="current-password">
+    <input type="password" id="lCode2" placeholder="Kodni takrorlang" autocomplete="new-password" style="display:none">
+    <button class="pri" id="lBtn" type="submit">Kirish</button>
+    <div class="err" id="lErr"></div>
+    <div class="hint" id="lHint">Kod esdan chiqsa — Telegram botga /kod yuboring.</div>
+  </form>
+</div>
+
 <div id="toasts"></div>
 <div id="lost"><div>🔌 Master bilan aloqa yo'q.<br><span style="font-size:14px;color:#6a7387">Master qayta ishga tushgan bo'lsa — oynani yopib, Start menyudan "Classroom Control" ni qayta oching.</span></div></div>
 
@@ -407,6 +464,11 @@ let TOKEN = '';
   else { try { TOKEN = sessionStorage.getItem('cc_t') || ''; } catch (e) {} }
 })();
 
+let SESSION = '';
+try { SESSION = sessionStorage.getItem('cc_s') || ''; } catch (e) {}
+function hdr() { return { 'X-Panel-Token': TOKEN, 'X-Session': SESSION }; }
+function setSession(s) { SESSION = s || ''; try { sessionStorage.setItem('cc_s', SESSION); } catch (e) {} }
+
 let S = null, curPc = null, page = 'home', view = 'scr', fileToSel = false;
 const sel = new Set();
 const RNAME = ['Hammasi', '1-xona', '2-xona'];
@@ -417,6 +479,7 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
 
 function toast(text, err) {
+  if (err && /login$/.test(text)) return;
   const d = document.createElement('div');
   d.className = 'toast' + (err ? ' err' : '');
   d.textContent = text;
@@ -426,11 +489,125 @@ function toast(text, err) {
 
 async function api(path, opts) {
   opts = opts || {};
-  opts.headers = Object.assign({ 'X-Panel-Token': TOKEN }, opts.headers || {});
-  const r = await fetch(path, opts);
-  if (!r.ok) { if (path === '/api/state') $('lost').classList.add('show'); throw new Error('HTTP ' + r.status); }
+  opts.headers = Object.assign(hdr(), opts.headers || {});
+  let r;
+  try { r = await fetch(path, opts); } catch (e) { $('lost').classList.add('show'); throw e; }
+  if (!r.ok) { const ok = await checkAuth(); throw new Error(ok ? 'HTTP ' + r.status : 'login'); }
   $('lost').classList.remove('show');
   return r.json();
+}
+
+// ---------- kirish (administrator kodi) ----------
+let loginMode = 'login', lockTimer = null;
+function loginShown() { return $('login').classList.contains('show'); }
+async function checkAuth() {
+  try {
+    const r = await fetch('/api/auth', { headers: hdr() });
+    if (!r.ok) { $('lost').classList.add('show'); return false; }
+    $('lost').classList.remove('show');
+    const j = await r.json();
+    if (j.ok) $('login').classList.remove('show'); else showLogin(j);
+    return j.ok;
+  } catch (e) { $('lost').classList.add('show'); return false; }
+}
+function showLogin(j) {
+  closePc(); closeViewer();
+  loginMode = j.has_code ? 'login' : 'setup';
+  const setup = loginMode === 'setup';
+  $('lSub').textContent = setup ? 'Birinchi kirish: administrator kodini o\'rnating (kamida 4 belgi)' : 'Administrator kodini kiriting';
+  $('lCode').placeholder = setup ? 'Yangi kod' : 'Kod';
+  $('lCode2').style.display = setup ? '' : 'none';
+  $('lBtn').textContent = setup ? 'Kodni o\'rnatish' : 'Kirish';
+  $('lHint').style.display = setup ? 'none' : '';
+  if (!loginShown()) { $('lCode').value = ''; $('lCode2').value = ''; $('lErr').textContent = ''; }
+  $('login').classList.add('show');
+  setTimeout(() => $('lCode').focus(), 50);
+  if (j.locked) lockCountdown(j.locked);
+}
+function lockCountdown(sec) {
+  clearInterval(lockTimer);
+  $('lBtn').disabled = true;
+  const tick = () => {
+    if (sec <= 0) { clearInterval(lockTimer); $('lBtn').disabled = false; $('lErr').textContent = ''; return; }
+    $('lErr').textContent = '⏳ Ko\'p marta xato. ' + sec + ' soniya kuting.'; sec--;
+  };
+  tick(); lockTimer = setInterval(tick, 1000);
+}
+async function doLogin(ev) {
+  ev.preventDefault();
+  const code = $('lCode').value;
+  if (loginMode === 'setup') {
+    if (code.length < 4) { $('lErr').textContent = 'Kod kamida 4 ta belgi bo\'lsin'; return; }
+    if (code !== $('lCode2').value) { $('lErr').textContent = 'Kodlar bir xil emas'; return; }
+  }
+  if (!code) return;
+  $('lBtn').disabled = true;
+  try {
+    const r = await fetch(loginMode === 'setup' ? '/api/setup_code' : '/api/login', {
+      method: 'POST', headers: Object.assign(hdr(), { 'Content-Type': 'application/json' }), body: JSON.stringify({ code }) });
+    if (!r.ok) { $('lost').classList.add('show'); return; }
+    const j = await r.json();
+    if (j.ok) {
+      setSession(j.session);
+      $('login').classList.remove('show'); $('lCode').value = ''; $('lCode2').value = ''; $('lErr').textContent = '';
+      if (loginMode === 'setup') toast('🔐 Kod o\'rnatildi. Uni esda saqlang!');
+      await refresh(); go(page);
+    } else {
+      $('lErr').textContent = j.text; $('lCode').value = ''; $('lCode').focus();
+      const m = /(\d+) soniya/.exec(j.text); if (m) lockCountdown(+m[1]);
+    }
+  } catch (e) { $('lost').classList.add('show'); }
+  finally { if (!lockTimer || $('lErr').textContent.indexOf('⏳') < 0) $('lBtn').disabled = false; }
+}
+async function lockPanel() {
+  try { await post('/api/logout', {}); } catch (e) {}
+  setSession('');
+  checkAuth();
+}
+
+// ---------- Telegram bot ----------
+async function loadBot() {
+  let b;
+  try { b = await api('/api/bot'); } catch (e) { return; }
+  $('botStat').innerHTML = esc(b.status || '…') + (b.bot ? ' · <b>@' + esc(b.bot) + '</b>' : '');
+  $('tokNow').textContent = b.token ? b.token : 'kiritilmagan';
+  $('admins').innerHTML = b.admins.length ? b.admins.map(a => '<div class="adm"><i>👤</i><div class="nm"><b>' + esc(a.name || 'Nomsiz') +
+    '</b><small>ID: ' + a.id + '</small></div><button onclick="editAdmin(' + a.id + ',this.dataset.n)" data-n="' + esc(a.name) + '">✏️</button>' +
+    '<button class="danger" onclick="delAdmin(' + a.id + ',this.dataset.n)" data-n="' + esc(a.name || a.id) + '">🗑</button></div>').join('')
+    : '<div class="adm muted">⚠️ Hozircha admin yo\'q — botdan hech kim foydalana olmaydi</div>';
+}
+async function botPost(path, body) {
+  try { const r = await post(path, body); toast((r.ok ? '✅ ' : '⚠️ ') + r.text, !r.ok); loadBot(); setTimeout(loadBot, 3000); return r.ok; }
+  catch (e) { toast('❌ ' + e.message, true); return false; }
+}
+async function saveToken() {
+  const t = $('tokIn').value.trim();
+  if (!t) { toast('Tokenni kiriting', true); return; }
+  if (await botPost('/api/bot/token', { token: t })) { $('tokIn').value = ''; $('tokIn').type = 'password'; }
+}
+function delToken() {
+  if (!confirm('Bot tokeni o\'chirilsinmi? Bot to\'xtaydi (panel ishlayveradi).')) return;
+  botPost('/api/bot/token', { token: '' });
+}
+async function addAdmin() {
+  const id = $('admId').value.trim();
+  if (!/^\d{3,15}$/.test(id)) { toast('Telegram ID faqat raqamlardan iborat bo\'ladi', true); return; }
+  if (await botPost('/api/bot/admin', { action: 'add', id, name: $('admName').value })) { $('admId').value = ''; $('admName').value = ''; }
+}
+function editAdmin(id, name) {
+  const n = prompt('Yangi ism (ID: ' + id + '):', name || '');
+  if (n !== null) botPost('/api/bot/admin', { action: 'add', id: String(id), name: n });
+}
+function delAdmin(id, name) {
+  if (confirm('«' + name + '» adminlikdan o\'chirilsinmi?\nU endi botdan foydalana olmaydi.')) botPost('/api/bot/admin', { action: 'remove', id: String(id) });
+}
+async function changeCode() {
+  const o = $('cOld').value, n = $('cNew').value;
+  if (n.length < 4) { toast('Yangi kod kamida 4 ta belgi bo\'lsin', true); return; }
+  if (n !== $('cNew2').value) { toast('Yangi kodlar bir xil emas', true); return; }
+  try { const r = await post('/api/change_code', { old: o, new: n }); toast((r.ok ? '🔐 ' : '⚠️ ') + r.text, !r.ok);
+    if (r.ok) { $('cOld').value = ''; $('cNew').value = ''; $('cNew2').value = ''; } }
+  catch (e) { toast('❌ ' + e.message, true); }
 }
 function post(path, body) { return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
 
@@ -443,6 +620,7 @@ function go(p) {
   $('pTitle').textContent = TITLES[p];
   ls('cc_page', p);
   if (p === 'protect') loadEvents();
+  if (p === 'settings') loadBot();
   render();
   kickShots();
 }
@@ -461,7 +639,7 @@ $('themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme !=
 
 // ---------- holat ----------
 async function refresh() {
-  try { S = await api('/api/state'); render(); } catch (e) { $('lost').classList.add('show'); }
+  try { S = await api('/api/state'); render(); } catch (e) {}
 }
 function inSel(p) { const r = p.room || 1; return S.room_sel === 0 || r === S.room_sel; }
 function matchQ(p) { const q = $('q').value.trim().toLowerCase(); return !q || (p.name + ' ' + p.ip + ' ' + (p.host || '')).toLowerCase().includes(q); }
@@ -741,7 +919,7 @@ let shotTimer = null, shotBusy = false;
 function speedMs() { return +$('shotSpeed').value || 1000; }
 function saveSpeed() { ls('cc_speed', $('shotSpeed').value); }
 async function fetchShot(ip, w, q) {
-  const r = await fetch('/api/screen?ip=' + encodeURIComponent(ip) + '&w=' + w + '&q=' + q, { headers: { 'X-Panel-Token': TOKEN } });
+  const r = await fetch('/api/screen?ip=' + encodeURIComponent(ip) + '&w=' + w + '&q=' + q, { headers: hdr() });
   return r.ok ? await r.blob() : null;
 }
 function restoreShots(el) {
@@ -758,7 +936,7 @@ function shotBoxes() {
 function kickShots() { clearTimeout(shotTimer); if (!shotBusy) shotLoop(); }
 async function shotLoop() {
   const boxes = shotBoxes();
-  if (!boxes.length || document.hidden) { shotTimer = setTimeout(shotLoop, 2000); return; }
+  if (!boxes.length || document.hidden || loginShown()) { shotTimer = setTimeout(shotLoop, 2000); return; }
   shotBusy = true;
   const w = page === 'screens' ? 640 : 400;
   let i = 0;
@@ -822,8 +1000,13 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePc();
 setTheme(ls('cc_theme') === 'dark');
 { const v = ls('cc_speed'); if (v) $('shotSpeed').value = v; }
 view = ls('cc_view') || 'scr';
-refresh().then(() => go(ls('cc_page') || 'home'));
-setInterval(() => { if (!document.hidden && !$('pcModal').classList.contains('show')) refresh(); }, 4000);
+page = ls('cc_page') || 'home';
+checkAuth().then(ok => { if (ok) refresh().then(() => go(page)); });
+setInterval(() => {
+  if (document.hidden || loginShown() || $('lost').classList.contains('show') && !S) return;
+  if (!$('pcModal').classList.contains('show')) refresh();
+  if (page === 'settings') loadBot();
+}, 4000);
 </script>
 </body>
 </html>

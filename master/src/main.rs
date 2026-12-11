@@ -17,13 +17,13 @@ mod panel;
 mod rooms;
 mod events;
 mod pending;
+mod botcfg;
 
 // =============================================
 // CONFIG
 // =============================================
 #[derive(Clone)]
 struct Config {
-    admin_ids: Vec<u64>,
     chat_id: i64,
     master_ip: String,
     http_secret: String,
@@ -42,7 +42,6 @@ fn load_config() -> Config {
         write_log(&format!("Master IP: {} (secrets.rs dagi {} emas)", my_ip, DEFAULT_MASTER_IP));
     }
     Config {
-        admin_ids: DEFAULT_ADMIN_IDS.to_vec(),
         chat_id: DEFAULT_CHAT_ID,
         master_ip: my_ip.clone(),
         http_secret: DEFAULT_HTTP_SECRET.into(),
@@ -1086,7 +1085,7 @@ async fn handle_message(
         if cid.0 < 0 { return Ok(()); }
     }
     match &msg.from { 
-        Some(u) if config.admin_ids.contains(&u.id.0) => {}, 
+        Some(u) if botcfg::is_admin(u.id.0) => {},
         _ => return Ok(()) 
     }
     if let Some(f) = &msg.from { if f.is_bot { return Ok(()); } }
@@ -1252,6 +1251,14 @@ async fn handle_message(
             let _ = bot.send_message(cid, txt)
                 .parse_mode(ParseMode::Html).reply_markup(kb).await;
         }
+        "/kod" => {
+            let t = if botcfg::reset_code() {
+                "🔐 Panelning administrator kodi o'chirildi.\nPanelni ochganingizda yangi kod o'rnatasiz."
+            } else {
+                "⚠️ Kodni o'chirib bo'lmadi (master admin huquqida ishlayaptimi?)"
+            };
+            let _ = bot.send_message(cid, t).await;
+        }
         "/computers" => {
             let map = slaves.lock().unwrap().clone();
             if map.is_empty() {
@@ -1365,7 +1372,7 @@ async fn handle_callback(
     let wl = &st.wl; let en = &st.en; let exam = &st.exam;
     let slaves = &st.slaves; let vol_state = &st.vol;
     let sleep_state = &st.sleep; let config = &st.config;
-    if !config.admin_ids.contains(&cb.from.id.0) { return Ok(()); }
+    if !botcfg::is_admin(cb.from.id.0) { return Ok(()); }
     let _ = bot.answer_callback_query(cb.id.clone()).await;
 
     let data = match cb.data.as_deref() { Some(d) => d, None => return Ok(()) };
@@ -2254,21 +2261,19 @@ async fn main() {
         }
         // Firewall: kiruvchi ulanishlarga ruxsat (faqat mahalliy tarmoq)
         let _ = tokio::task::spawn_blocking(|| ensure_firewall("Master")).await;
-        let token = DEFAULT_BOT_TOKEN.to_string();
-        if token.is_empty() {
-            write_log("XATO: BOT_TOKEN bo'sh");
-            return;
-        }
         let config = load_config();
-        if config.admin_ids.is_empty() {
-            write_log("XATO: ADMIN_ID .env da sozlanmagan yoki noto'g'ri. Master to'xtatildi.");
-            return;
+        // Bot tokeni/adminlar bo'lmasa ham master ishlayveradi — panelning "Sozlamalar"idan kiritiladi
+        if botcfg::token().is_empty() {
+            write_log("OGOHLANTIRISH: bot tokeni kiritilmagan — panel > Sozlamalar > Telegram bot");
+        }
+        if botcfg::admin_ids().is_empty() {
+            write_log("OGOHLANTIRISH: bot adminlari yo'q — panel > Sozlamalar > Telegram bot");
         }
         if config.http_secret == "CHANGE_ME_SECRET" {
             write_log("XATO: HTTP_SECRET o'zgartirilmagan. Master to'xtatildi.");
             return;
         }
-        write_log(&format!("=== MASTER STARTED (admins={:?}, chat={}) ===", config.admin_ids, config.chat_id));
+        write_log(&format!("=== MASTER STARTED (admins={:?}, chat={}) ===", botcfg::admin_ids(), config.chat_id));
 
         if config.self_apply_destructive && full_reset_enabled() {
             write_log("FULL RESET: master'da boshlanmoqda (startup, one-shot)");
@@ -2385,68 +2390,7 @@ async fn main() {
             }
         });
 
-        let bot = Bot::new(token);
-        let started = chrono::Local::now();
-        // Internet bo'lmasa — ulanguncha kutamiz (boshqaruv oynasi va nazorat bu vaqtda ishlayveradi).
-        // Master o'chiq paytida botga bosilgan eski tugma/xabarlar bajarilmasin
-        // (Telegram ularni 24 soatgacha saqlaydi — masalan, kechagi "Hammasini o'chirish")
-        let mut waited = false;
-        loop {
-            match bot.delete_webhook().drop_pending_updates(true).await {
-                Ok(_) => {
-                    write_log("Bot: eski (kutilayotgan) xabarlar tashlab yuborildi");
-                    break;
-                }
-                Err(e) => {
-                    if !waited {
-                        write_log(&format!("Bot: internet yo'q — ulanishini kutyapman ({})", e));
-                    }
-                    waited = true;
-                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                }
-            }
-        }
-        if waited { write_log("Bot: internet ulandi"); }
-
-        // O'qituvchilarga: "Master yoqildi" + bosh menyu
-        {
-            let mut text = format!(
-                "🟢 <b>Master yoqildi</b>\n🕒 {}\n🖥 {} · <code>{}</code>",
-                started.format("%d.%m.%Y %H:%M"), html_escape(&pc_name()), state.config.self_ip);
-            if waited {
-                text.push_str(&format!("\n🌐 Internet {} da ulandi", chrono::Local::now().format("%H:%M")));
-            }
-            text.push_str("\n\n");
-            text.push_str(&main_menu_text(&state.slaves.lock().unwrap(), *state.vol.lock().unwrap()));
-            for id in &state.config.admin_ids {
-                let kb = {
-                    let w = state.wl.lock().unwrap();
-                    programs_keyboard(&load_program_list(), &w, rooms::sel_monitor(), rooms::sel_exam())
-                };
-                match bot.send_message(ChatId(*id as i64), text.clone())
-                    .parse_mode(ParseMode::Html).reply_markup(kb).await {
-                    Ok(_) => write_log(&format!("Bot: 'Master yoqildi' xabari yuborildi ({})", id)),
-                    Err(e) => write_log(&format!("Bot: xabar yuborilmadi ({}): {}", id, e)),
-                }
-            }
-        }
-        let s1 = state.clone();
-        let s2 = state.clone();
-        let handler = dptree::entry()
-            .branch(Update::filter_message().endpoint(
-                move |bot: Bot, msg: Message| {
-                    let s = s1.clone();
-                    async move { handle_message(bot, msg, s).await }
-                }
-            ))
-            .branch(Update::filter_callback_query().endpoint(
-                move |bot: Bot, q: CallbackQuery| {
-                    let s = s2.clone();
-                    async move { handle_callback(bot, q, s).await }
-                }
-            ));
-        Dispatcher::builder(bot, handler)
-            .enable_ctrlc_handler().build().dispatch().await;
+        run_bot(state).await;
         return;
     }
 
@@ -2471,4 +2415,123 @@ async fn main() {
     install_task("ClassroomMaster", &target);
     panel::create_start_menu_shortcut(&target);
     std::process::exit(0);
+}
+
+// =============================================
+// TELEGRAM BOT (token o'zgarsa — qayta ulanadi)
+// =============================================
+async fn run_bot(state: Arc<AppState>) {
+    let started = chrono::Local::now();
+    let mut rx = botcfg::subscribe();
+    let mut first = true;
+    loop {
+        rx.borrow_and_update();
+        let token = botcfg::token();
+        if token.is_empty() {
+            botcfg::set_status("⚪ Token kiritilmagan", "");
+            let _ = rx.changed().await;
+            continue;
+        }
+        let bot = Bot::new(token);
+
+        // Internet bo'lmasa — ulanguncha kutamiz (boshqaruv oynasi va nazorat bu vaqtda ishlayveradi).
+        let mut waited = false;
+        let mut retry = false;
+        let me = loop {
+            match bot.get_me().await {
+                Ok(me) => break Some(me),
+                Err(teloxide::RequestError::Api(e)) => {
+                    write_log(&format!("Bot: token qabul qilinmadi: {}", e));
+                    botcfg::set_status("❌ Token noto'g'ri yoki bekor qilingan", "");
+                    break None;
+                }
+                Err(e) => {
+                    if !waited {
+                        write_log(&format!("Bot: internet yo'q — ulanishini kutyapman ({})", e));
+                        botcfg::set_status("⏳ Internet kutilmoqda", "");
+                    }
+                    waited = true;
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {}
+                        _ = rx.changed() => { retry = true; break None }
+                    }
+                }
+            }
+        };
+        let Some(me) = me else {
+            // token noto'g'ri — yangisini kutamiz; token o'zgargan bo'lsa — darhol qaytadan
+            if !retry { let _ = rx.changed().await; }
+            continue;
+        };
+        let uname = me.user.username.clone().unwrap_or_default();
+        if waited { write_log("Bot: internet ulandi"); }
+
+        // Master o'chiq paytida botga bosilgan eski tugma/xabarlar bajarilmasin
+        // (Telegram ularni 24 soatgacha saqlaydi — masalan, kechagi "Hammasini o'chirish")
+        if bot.delete_webhook().drop_pending_updates(true).await.is_ok() {
+            write_log("Bot: eski (kutilayotgan) xabarlar tashlab yuborildi");
+        }
+        botcfg::set_status("✅ Ulangan", &uname);
+        write_log(&format!("Bot: ulandi @{}", uname));
+
+        // O'qituvchilarga: "Master yoqildi" (yoki yangi token bilan "Bot ulandi") + bosh menyu
+        {
+            let mut text = if first {
+                format!("🟢 <b>Master yoqildi</b>\n🕒 {}\n🖥 {} · <code>{}</code>",
+                    started.format("%d.%m.%Y %H:%M"), html_escape(&pc_name()), state.config.self_ip)
+            } else {
+                format!("🤖 <b>Bot ulandi</b>\n🖥 {} · <code>{}</code>", html_escape(&pc_name()), state.config.self_ip)
+            };
+            if waited {
+                text.push_str(&format!("\n🌐 Internet {} da ulandi", chrono::Local::now().format("%H:%M")));
+            }
+            text.push_str("\n\n");
+            text.push_str(&main_menu_text(&state.slaves.lock().unwrap(), *state.vol.lock().unwrap()));
+            for id in botcfg::admin_ids() {
+                let kb = {
+                    let w = state.wl.lock().unwrap();
+                    programs_keyboard(&load_program_list(), &w, rooms::sel_monitor(), rooms::sel_exam())
+                };
+                match bot.send_message(ChatId(id as i64), text.clone())
+                    .parse_mode(ParseMode::Html).reply_markup(kb).await {
+                    Ok(_) => write_log(&format!("Bot: 'Master yoqildi' xabari yuborildi ({})", id)),
+                    Err(e) => write_log(&format!("Bot: xabar yuborilmadi ({}): {}", id, e)),
+                }
+            }
+        }
+        first = false;
+
+        let s1 = state.clone();
+        let s2 = state.clone();
+        let handler = dptree::entry()
+            .branch(Update::filter_message().endpoint(
+                move |bot: Bot, msg: Message| {
+                    let s = s1.clone();
+                    async move { handle_message(bot, msg, s).await }
+                }
+            ))
+            .branch(Update::filter_callback_query().endpoint(
+                move |bot: Bot, q: CallbackQuery| {
+                    let s = s2.clone();
+                    async move { handle_callback(bot, q, s).await }
+                }
+            ));
+        let mut disp = Dispatcher::builder(bot, handler).build();
+        // Token o'zgarsa — dispetcherni to'xtatamiz, tsikl yangi token bilan qayta boshlaydi
+        let stop = disp.shutdown_token();
+        let mut rx2 = rx.clone();
+        let waiter = tokio::spawn(async move {
+            if rx2.changed().await.is_ok() {
+                loop {
+                    match stop.shutdown() {
+                        Ok(f) => { f.await; break; }
+                        Err(_) => tokio::time::sleep(std::time::Duration::from_millis(300)).await,
+                    }
+                }
+            }
+        });
+        disp.dispatch().await;
+        waiter.abort();
+        write_log("Bot: to'xtadi (token o'zgardi)");
+    }
 }
