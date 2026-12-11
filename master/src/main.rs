@@ -14,6 +14,7 @@ use tokio::io::AsyncWriteExt;
 use shared::*;
 
 mod panel;
+mod rooms;
 
 // =============================================
 // CONFIG
@@ -94,7 +95,8 @@ fn nice_name(exe: &str) -> String {
 
 /// Bosh menyu matni: kompyuterlar soni va ovoz darajasi
 fn main_menu_text(pcs: usize, vol: u8) -> String {
-    format!("🎓 <b>Classroom Control</b>\n🖥 {} ta kompyuter · 🔊 {}%", pcs, vol)
+    format!("🎓 <b>Classroom Control</b>\n🏫 {} · 🖥 {} ta kompyuter · 🔊 {}%",
+        rooms::label(rooms::selected()), pcs, vol)
 }
 
 fn programs_keyboard(
@@ -105,6 +107,7 @@ fn programs_keyboard(
 ) -> InlineKeyboardMarkup {
     let allowed_n = all.iter().filter(|p| allowed.contains(*p)).count();
     InlineKeyboardMarkup::new(vec![
+        rooms::room_row("m"),
         vec![InlineKeyboardButton::callback(
             if monitor_on { "🟢 Nazorat YOQILGAN — o'chirish uchun bosing" }
             else { "🔴 Nazorat O'CHIQ — yoqish uchun bosing" },
@@ -135,7 +138,7 @@ fn send_file_keyboard(slaves: &HashMap<String, bool>, master_ip: &str) -> Inline
         format!("🖥 Hammasiga ({} ta)", students), "sendf:all",
     )]);
     let mut sorted_ips: Vec<&String> = slaves.keys().collect();
-    sorted_ips.sort();
+    sorted_ips.sort_by_key(|ip| ip_key(ip));
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
     for ip in sorted_ips.iter() {
         let label = pc_label(slaves, master_ip, ip);
@@ -149,13 +152,14 @@ fn send_file_keyboard(slaves: &HashMap<String, bool>, master_ip: &str) -> Inline
 fn apps_keyboard(all: &[String], allowed: &HashSet<String>) -> InlineKeyboardMarkup {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    for p in all.iter().take(90) {
+    for (i, p) in all.iter().enumerate().take(90) {
         let on = allowed.contains(p);
         let (mark, act) = if on { ("✅", "deny") } else { ("🚫", "allow") };
-        row.push(InlineKeyboardButton::callback(
-            format!("{} {}", mark, nice_name(p)),
-            format!("t:{}:{}", act, p),
-        ));
+        // Telegram tugma ma'lumoti 64 baytdan oshmasligi kerak (aks holda butun menyu chiqmaydi):
+        // uzun nomli dastur — ro'yxatdagi tartib raqami bilan
+        let mut cb = format!("t:{}:{}", act, p);
+        if cb.len() > 64 { cb = format!("t:{}:#{}", act, i); }
+        row.push(InlineKeyboardButton::callback(format!("{} {}", mark, nice_name(p)), cb));
         if row.len() == 2 { rows.push(row); row = Vec::new(); }
     }
     if !row.is_empty() { rows.push(row); }
@@ -219,18 +223,22 @@ fn computers_keyboard(
     _sleep_on: bool,
 ) -> InlineKeyboardMarkup {
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
+    rows.push(rooms::room_row("c"));
 
-    let mut sorted_ips: Vec<&String> = slaves.keys().collect();
-    sorted_ips.sort();
+    // Faqat tanlangan xonadagilar; xonasi belgilanmagan — "❓"
+    let mut sorted_ips: Vec<&String> = slaves.keys().filter(|ip| rooms::in_selection(ip)).collect();
+    sorted_ips.sort_by_key(|ip| ip_key(ip));
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
     for ip in sorted_ips.iter() {
+        let mark = if rooms::room_of(ip) == 0 { "❓ " } else { "" };
         row.push(InlineKeyboardButton::callback(
-            pc_label(slaves, master_ip, ip), format!("pc:{}", ip)));
+            format!("{}{}", mark, pc_label(slaves, master_ip, ip)), format!("pc:{}", ip)));
         if row.len() == 3 { rows.push(row); row = Vec::new(); }
     }
     if !row.is_empty() { rows.push(row); }
 
-    rows.push(vec![InlineKeyboardButton::callback("── HAMMAGA ──", "ignore")]);
+    rows.push(vec![InlineKeyboardButton::callback(
+        format!("── HAMMAGA: {} ──", rooms::label(rooms::selected())), "ignore")]);
     rows.push(vec![
         InlineKeyboardButton::callback("🔒 Bloklash", "all:block_input_on"),
         InlineKeyboardButton::callback("🔓 Ochish", "all:block_input_off"),
@@ -245,6 +253,7 @@ fn computers_keyboard(
         InlineKeyboardButton::callback("🧹 Tozalash ›", "menu:clean"),
     ]);
     rows.push(vec![InlineKeyboardButton::callback("📤 Fayl yuborish", "menu:sendhelp")]);
+    rows.push(vec![InlineKeyboardButton::callback("📍 Xonani kompyuterlarda so'rash", "identify")]);
     rows.push(vec![
         InlineKeyboardButton::callback("🗑 Uninstall", "uninst:menu"),
         InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
@@ -305,19 +314,22 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// Kompyuter nomi: o'qituvchi bergan nom; bo'lmasa master — "🖥 Master",
-/// qolganlari IP tartibida "PC-01", "PC-02"...
-fn pc_label(slaves: &HashMap<String, bool>, master_ip: &str, ip: &str) -> String {
+/// Kompyuter nomi: o'qituvchi bergan nom; bo'lmasa master — "🖥 Master";
+/// qolganlari — Windows nomi (o'zgarmaydi), u ham bo'lmasa "PC-<IP oxiri>".
+/// (Avval "PC-01, PC-02..." tartib raqami edi — kompyuter qo'shilsa/o'chsa raqamlar siljirdi.)
+fn pc_label(_slaves: &HashMap<String, bool>, master_ip: &str, ip: &str) -> String {
     if let Some(n) = custom_name(ip, master_ip) {
         return if ip == master_ip { format!("🖥 {}", n) } else { n };
     }
     if ip == master_ip { return "🖥 Master".to_string(); }
-    let mut others: Vec<&String> = slaves.keys().filter(|k| k.as_str() != master_ip).collect();
-    others.sort();
-    match others.iter().position(|k| k.as_str() == ip) {
-        Some(i) => format!("PC-{:02}", i + 1),
-        None => ip.to_string(),
-    }
+    let host = windows_name(ip);
+    if !host.is_empty() { return truncate(&host, 15); }
+    format!("PC-{}", ip.rsplit('.').next().unwrap_or(ip))
+}
+
+/// IP bo'yicha to'g'ri tartib: .2, .11, .100 (matn bo'yicha .100 < .11 bo'lib qolardi)
+fn ip_key(ip: &str) -> u32 {
+    ip.parse::<std::net::Ipv4Addr>().map(u32::from).unwrap_or(u32::MAX)
 }
 
 // =============================================
@@ -389,6 +401,10 @@ fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
             InlineKeyboardButton::callback("🚫 EXE blok", c("exe_block_on")),
         ],
         vec![InlineKeyboardButton::callback("✏️ Nom berish", format!("ren:{}", ip))],
+        vec![
+            InlineKeyboardButton::callback("🏫 1-xonaga", format!("setroom:{}:1", ip)),
+            InlineKeyboardButton::callback("🏫 2-xonaga", format!("setroom:{}:2", ip)),
+        ],
         vec![
             InlineKeyboardButton::callback("⬅️ Kompyuterlar", "menu:computers"),
             InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
@@ -515,7 +531,7 @@ fn uninstall_slave_list_keyboard(slaves: &HashMap<String, bool>, master_ip: &str
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
     let mut ips: Vec<&String> = slaves.keys().filter(|ip| ip.as_str() != master_ip).collect();
-    ips.sort();
+    ips.sort_by_key(|ip| ip_key(ip));
     for ip in ips {
         row.push(InlineKeyboardButton::callback(
             format!("🗑️ {}", pc_label(slaves, master_ip, ip)),
@@ -584,7 +600,7 @@ async fn start_http(
         .and(warp::header::optional::<String>("X-Secret"))
         .and(warp::body::json())
         .and(warp::any().map(move || (s1.clone(), sec_reg.clone(), mm1.clone(), en_r1.clone(), ex_r1.clone(), wl_r1.clone())))
-        .and_then(|hdr: Option<String>, b: serde_json::Value, (s, sec, macs, en_r, ex_r, wl_r): (SlaveList, String, Arc<Mutex<HashMap<String, String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, Arc<Mutex<HashSet<String>>>)| async move {
+        .and_then(|hdr: Option<String>, b: serde_json::Value, (s, sec, macs, _en_r, _ex_r, wl_r): (SlaveList, String, Arc<Mutex<HashMap<String, String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, Arc<Mutex<HashSet<String>>>)| async move {
             if hdr.as_deref() != Some(&sec) {
                 return Err(warp::reject::custom(Unauthorized));
             }
@@ -606,10 +622,16 @@ async fn start_http(
                         }
                     }
                 }
-                let mut l = s.lock().unwrap();
-                if !l.contains_key(ip) {
-                    l.insert(ip.to_string(), true);
-                    write_log(&format!("Registered: {} (mac={})", ip, mac));
+                {
+                    let mut l = s.lock().unwrap();
+                    if !l.contains_key(ip) {
+                        l.insert(ip.to_string(), true);
+                        write_log(&format!("Registered: {} (mac={})", ip, mac));
+                    }
+                }
+                // Kompyuterning o'zida "qaysi xonada?" oynasida tanlangan xona
+                if let Some(n) = b["room"].as_u64() {
+                    if (1..=2).contains(&n) { rooms::set_room(ip, n as u8); }
                 }
             }
             // Ruxsat berilgan dasturlar (tizim jarayonlarisiz) — slave o'zinikini shunga tenglashtiradi
@@ -622,10 +644,12 @@ async fn start_http(
                 v.sort();
                 v
             };
+            // Slave o'z XONASINING holatini oladi
+            let (room_exam, room_mon) = rooms::room_flags(b["ip"].as_str().unwrap_or(""));
             let st_json = serde_json::json!({
                 "ok": true,
-                "exam": *ex_r.lock().unwrap(),
-                "monitor": *en_r.lock().unwrap(),
+                "exam": room_exam,
+                "monitor": room_mon,
                 "whitelist": allowed,
             });
             Ok::<_, warp::Rejection>(warp::reply::json(&st_json))
@@ -660,10 +684,20 @@ impl warp::reject::Reject for Unauthorized {}
 // BROADCAST
 // =============================================
 /// Qaytaradi: (yetib bordi, jami) — master o'zi hisobga olinmaydi
+/// Tanlangan xonaga (Hammasi — hammaga). Nazorat/imtihon holati ham o'sha xona(lar)ga yoziladi.
 async fn broadcast(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Option<&str>) -> (usize, usize) {
+    broadcast_to(c, s, secret, skip_ip, true).await
+}
+
+/// by_room = false — xonadan qat'i nazar hamma (dastur ruxsatlari umumiy)
+async fn broadcast_to(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Option<&str>, by_room: bool) -> (usize, usize) {
     let mut ips: Vec<String> = s.lock().unwrap().keys().cloned().collect();
     if let Some(skip) = skip_ip {
         ips.retain(|ip| ip != skip);
+    }
+    if by_room {
+        ips.retain(|ip| rooms::in_selection(ip));
+        rooms::note_action(&c.action);
     }
     let cl = reqwest::Client::new();
     let total = ips.len();
@@ -699,6 +733,40 @@ async fn broadcast(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Optio
 }
 
 // =============================================
+// XONANI KOMPYUTERNING O'ZIDA SO'RASH
+// =============================================
+/// Tanlangan xonadagi har bir o'quvchi kompyuteri ekranida "qaysi xonada?" oynasi.
+/// Qaytaradi: (oyna chiqdi, jami)
+async fn identify_pcs(slaves: &SlaveList, config: &Config) -> (usize, usize) {
+    let map = slaves.lock().unwrap().clone();
+    let ips: Vec<String> = map.keys()
+        .filter(|ip| **ip != config.self_ip && rooms::in_selection(ip))
+        .cloned().collect();
+    let total = ips.len();
+    let cl = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5)).build().unwrap();
+    let mut set = tokio::task::JoinSet::new();
+    for ip in ips {
+        let host = windows_name(&ip);
+        let label = format!("{}   ·   {}{}", pc_label(&map, &config.self_ip, &ip), ip,
+            if host.is_empty() { String::new() } else { format!("   ·   {}", host) });
+        let cmd = SlaveCommand { action: "identify".into(), program: Some(label), value: None };
+        let (cl, sec) = (cl.clone(), config.http_secret.clone());
+        set.spawn(async move {
+            cl.post(format!("http://{}:{}/command", ip, MASTER_PORT))
+                .header("X-Secret", &sec).json(&cmd).send().await
+                .map(|r| r.status().is_success()).unwrap_or(false)
+        });
+    }
+    let mut ok = 0;
+    while let Some(r) = set.join_next().await {
+        if let Ok(true) = r { ok += 1; }
+    }
+    write_log(&format!("XONA SO'ROVI: {} / {} kompyuterga yuborildi", ok, total));
+    (ok, total)
+}
+
+// =============================================
 // STATUS
 // =============================================
 async fn compute_status(
@@ -711,8 +779,9 @@ async fn compute_status(
     config: &Config,
     detailed: bool,
 ) -> String {
-    let on = *en.lock().unwrap();
-    let ex = *exam.lock().unwrap();
+    let _ = (en, exam);
+    let on = rooms::sel_monitor();
+    let ex = rooms::sel_exam();
     let vol = *vol_state.lock().unwrap();
     let sleep = *sleep_state.lock().unwrap();
 
@@ -750,7 +819,7 @@ async fn compute_status(
     }
 
     let mut text = format!(
-        "🖥 <b>MASTER</b> — <code>{}</code>\n\
+        "🖥 <b>MASTER</b> — <code>{}</code> · 🏫 {}\n\
         ════════════════════════\n\n\
         {} <b>Nazorat:</b> {}\n\
         {} <b>Imtihon:</b> {}\n\
@@ -760,7 +829,7 @@ async fn compute_status(
         🖥 <b>Qullar:</b> {} / {} onlayn\n\
         ✅ <b>Ruxsat:</b> {} ta dastur\n\n\
         🕒 <b>Vaqt:</b> {}",
-        config.master_ip,
+        config.master_ip, rooms::label(rooms::selected()),
         if on {"🟢"} else {"🔴"}, if on {"YOQILGAN"} else {"o'chirilgan"},
         if ex {"🎓"} else {"⚪"}, if ex {"YOQILGAN"} else {"o'chirilgan"},
         vol,
@@ -830,6 +899,21 @@ fn apply_on_master(
     apply_command(cmd, wl, en, exam);
     write_log(&format!("SELF-APPLY: {}", action));
 }
+
+/// "Hammaga" buyrug'i master'ga ham — faqat master tanlangan xonada bo'lsa
+fn apply_on_master_sel(
+    cmd: &SlaveCommand,
+    wl: &Arc<Mutex<HashSet<String>>>,
+    en: &Arc<Mutex<bool>>,
+    exam: &Arc<Mutex<bool>>,
+    vol_state: &Arc<Mutex<u8>>,
+    sleep_state: &Arc<Mutex<bool>>,
+    allow_destructive: bool,
+) {
+    if rooms::master_selected() {
+        apply_on_master(cmd, wl, en, exam, vol_state, sleep_state, allow_destructive);
+    }
+}
 // =============================================
 // HANDLERS
 // =============================================
@@ -857,7 +941,9 @@ async fn handle_message(
     // SLAVE.EXE UPLOAD
     if let Some(doc) = msg.document() {
         let fname = doc.file_name.as_deref().unwrap_or("").to_lowercase();
-        if !fname.is_empty() && fname != "slave.exe" {
+        // Telegram/Windows nusxa nomini o'zgartiradi: "Slave (1).exe", "Slave_2.exe" — ham yangilanish
+        let is_slave_update = fname.starts_with("slave") && fname.ends_with(".exe");
+        if !fname.is_empty() && !is_slave_update {
             let shown = doc.file_name.clone().unwrap_or_default();
             let map = slaves.lock().unwrap().clone();
             if map.is_empty() {
@@ -872,7 +958,7 @@ async fn handle_message(
                 .reply_markup(send_file_keyboard(&map, &config.self_ip)).await;
             return Ok(());
         }
-if fname == "slave.exe" {
+        if is_slave_update {
             let _ = bot.send_message(cid, "📥 Yangi versiya qabul qilinmoqda...").await;
             let expected_hash = msg.caption().map(|c| c.trim().to_lowercase());
 
@@ -905,16 +991,25 @@ if fname == "slave.exe" {
                             let _ = bot.send_message(cid,
                                 format!("📤 {} qulga yuborilmoqda...\n🔐 Hash: {}", ips.len(), &hash_to_use[..16])).await;
 
+                            // Hammasiga bir vaqtda (o'chiq kompyuter qolganlarini kutdirmasin)
+                            let cl = reqwest::Client::builder()
+                                .timeout(std::time::Duration::from_secs(120)).build().unwrap();
+                            let body = warp::hyper::body::Bytes::from(bytes);
+                            let mut set = tokio::task::JoinSet::new();
+                            for ip in ips.clone() {
+                                let (cl, sec, h, b) = (cl.clone(), config.http_secret.clone(),
+                                    hash_to_use.clone(), body.clone());
+                                set.spawn(async move {
+                                    cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
+                                        .header("X-Secret", &sec)
+                                        .header("X-Hash", &h)
+                                        .body(b).send().await
+                                        .map(|r| r.status().is_success()).unwrap_or(false)
+                                });
+                            }
                             let mut ok = 0;
-                            for ip in &ips {
-                                let cl = reqwest::Client::builder()
-                                    .timeout(std::time::Duration::from_secs(60)).build().unwrap();
-                                if let Ok(r) = cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
-                                    .header("X-Secret", &config.http_secret)
-                                    .header("X-Hash", &hash_to_use)
-                                    .body(bytes.clone()).send().await {
-                                    if r.status().is_success() { ok += 1; }
-                                }
+                            while let Some(r) = set.join_next().await {
+                                if let Ok(true) = r { ok += 1; }
                             }
 
                             // ✅ TUZATILDI: natija + inline tugmalar
@@ -961,8 +1056,8 @@ if fname == "slave.exe" {
                 programs_keyboard(
                     &load_program_list(),
                     &w,
-                    *en.lock().unwrap(),
-                    *exam.lock().unwrap(),
+                    rooms::sel_monitor(),
+                    rooms::sel_exam(),
                 )
             };
             let txt = main_menu_text(slaves.lock().unwrap().len(), *vol_state.lock().unwrap());
@@ -978,7 +1073,8 @@ if fname == "slave.exe" {
                 return Ok(());
             }
             let kb = computers_keyboard(&map, &config.self_ip, *exam.lock().unwrap(), *en.lock().unwrap(), *sleep_state.lock().unwrap());
-            let _ = bot.send_message(cid, format!("🖥 <b>Kompyuterlar</b> — {} ta\nBittasini tanlang yoki hammaga buyruq bering", map.len()))
+            let _ = bot.send_message(cid, format!("🖥 <b>Kompyuterlar</b> — 🏫 {}: {} ta\nBittasini tanlang yoki hammaga buyruq bering\n❓ — xonasi belgilanmagan (bosib, xonasini tanlang)",
+                    rooms::label(rooms::selected()), map.keys().filter(|ip| rooms::in_selection(ip)).count()))
                 .parse_mode(ParseMode::Html).reply_markup(kb).await;
         }
         "/status" => {
@@ -1007,8 +1103,7 @@ if fname == "slave.exe" {
             let target = parts.get(2).copied().unwrap_or("all");
             if target == "all" {
                 broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-                apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
-                *exam.lock().unwrap() = on;
+                apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
             } else {
                 let cl = reqwest::Client::new();
                 let _ = cl.post(format!("http://{}:{}/command", target, MASTER_PORT))
@@ -1035,7 +1130,7 @@ if fname == "slave.exe" {
                 SlaveCommand { action: "volume".into(), program: None, value: Some(v) }
             } else { return Ok(()); };
             broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-            apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+            apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
             let _ = bot.send_message(cid, format!("🔊 Ovoz: {}", parts[1])).await;
         }
         t if t.starts_with("/sleep") => {
@@ -1047,7 +1142,7 @@ if fname == "slave.exe" {
                 action: if sleep_off {"sleep_off".into()} else {"sleep_on".into()},
                 program: None, value: None };
             broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-            apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+            apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
             let _ = bot.send_message(cid, format!("💤 Uyqu: {}", parts[1])).await;
         }
         t if t.starts_with("/block_input") => {
@@ -1063,7 +1158,7 @@ if fname == "slave.exe" {
             let target = parts.get(2).copied().unwrap_or("all");
             if target == "all" {
                 broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-                apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+                apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
             } else {
                 let cl = reqwest::Client::new();
                 let _ = cl.post(format!("http://{}:{}/command", target, MASTER_PORT))
@@ -1124,6 +1219,64 @@ async fn handle_callback(
                 return Ok(());
             }
         }
+    }
+
+    // XONA TANLASH: room:<0|1|2>:<m|c>
+    if let Some(rest) = data.strip_prefix("room:") {
+        let mut it = rest.split(':');
+        let n = it.next().and_then(|x| x.parse::<u8>().ok()).unwrap_or(0);
+        let place = it.next().unwrap_or("m");
+        rooms::set_selected(n);
+        if place == "c" {
+            let map = slaves.lock().unwrap().clone();
+            let kb = computers_keyboard(&map, &config.self_ip, false, false, false);
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                format!("🖥 <b>Kompyuterlar</b> — 🏫 {}: {} ta\nBittasini tanlang yoki hammaga buyruq bering\n❓ — xonasi belgilanmagan (bosib, xonasini tanlang)",
+                    rooms::label(rooms::selected()), map.keys().filter(|ip| rooms::in_selection(ip)).count()))
+                .parse_mode(ParseMode::Html).reply_markup(kb).await;
+        } else {
+            let kb = {
+                let w = wl.lock().unwrap();
+                programs_keyboard(&load_program_list(), &w, rooms::sel_monitor(), rooms::sel_exam())
+            };
+            let txt = main_menu_text(slaves.lock().unwrap().len(), *vol_state.lock().unwrap());
+            let _ = bot.edit_message_text(chat_id, msg_id, txt)
+                .parse_mode(ParseMode::Html).reply_markup(kb).await;
+        }
+        return Ok(());
+    }
+
+    // XONANI KOMPYUTERLARNING O'ZIDA SO'RASH
+    if data == "identify" {
+        let (ok, total) = identify_pcs(&slaves, &config).await;
+        let _ = bot.edit_message_text(chat_id, msg_id, format!(
+            "📍 <b>{} / {}</b> ta kompyuter ekranida \"Bu kompyuter qaysi xonada?\" oynasi chiqdi.\n\n\
+            Xonada yurib, har bir kompyuterda bosing:\n\
+            • <b>HA (Да)</b> — 1-xona\n\
+            • <b>YO'Q (Нет)</b> — 2-xona\n\n\
+            Natija darhol 🖥 Kompyuterlar ro'yxatida ko'rinadi.\n\
+            <i>Oyna chiqmagan bo'lsa — o'sha kompyuterdagi Slave.exe eski, yangilang.</i>", ok, total))
+            .parse_mode(ParseMode::Html)
+            .reply_markup(all_result_keyboard()).await;
+        return Ok(());
+    }
+
+    // KOMPYUTER XONASINI BELGILASH: setroom:<ip>:<1|2>
+    if let Some(rest) = data.strip_prefix("setroom:") {
+        if let Some((ip, n)) = rest.rsplit_once(':') {
+            let n = n.parse::<u8>().unwrap_or(0);
+            rooms::set_room(ip, n);
+            let name = {
+                let map = slaves.lock().unwrap();
+                pc_label(&map, &config.self_ip, ip)
+            };
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                format!("✅ <b>{}</b> — 🏫 {}\n<i>Nazorat va imtihon holati 30 soniyada shu xonaga moslashadi</i>",
+                    html_escape(&name), rooms::label(n)))
+                .parse_mode(ParseMode::Html)
+                .reply_markup(cmd_result_keyboard(ip)).await;
+        }
+        return Ok(());
     }
 
     // STATUS
@@ -1199,22 +1352,19 @@ async fn handle_callback(
     // uninst_slave:<ip> — bitta slave tanlash
 
         "mode:toggle" => {
-            let new_state = {
-                let mut e = en.lock().unwrap();
-                *e = !*e;
-                *e
-            };
+            // Tanlangan xona(lar)da nazoratni almashtirish
+            let new_state = !rooms::sel_monitor();
             let cmd = SlaveCommand {
                 action: if new_state { "on".into() } else { "off".into() },
                 program: None, value: None,
             };
             broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-            apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+            apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
             let progs = load_program_list();
             let (kb, allowed_n) = {
                 let w = wl.lock().unwrap();
                 let n = progs.iter().filter(|p| w.contains(*p)).count();
-                (programs_keyboard(&progs, &w, new_state, *exam.lock().unwrap()), n)
+                (programs_keyboard(&progs, &w, new_state, rooms::sel_exam()), n)
             };
             let _ = bot.edit_message_reply_markup(chat_id, msg_id).reply_markup(kb).await;
             if new_state && allowed_n == 0 {
@@ -1228,7 +1378,7 @@ async fn handle_callback(
         "menu:programs" => {
             let kb = {
                 let w = wl.lock().unwrap();
-                programs_keyboard(&load_program_list(), &w, *en.lock().unwrap(), *exam.lock().unwrap())
+                programs_keyboard(&load_program_list(), &w, rooms::sel_monitor(), rooms::sel_exam())
             };
             let txt = main_menu_text(slaves.lock().unwrap().len(), *vol_state.lock().unwrap());
             let _ = bot.edit_message_text(chat_id, msg_id, txt).parse_mode(ParseMode::Html).reply_markup(kb).await;
@@ -1243,7 +1393,7 @@ async fn handle_callback(
             return Ok(());
         }
         "menu:protect" => {
-            let ex = *exam.lock().unwrap();
+            let ex = rooms::sel_exam();
             let _ = bot.edit_message_text(chat_id, msg_id,
                 "🛡 <b>Himoya</b> — hammaga\n\n🎓 Imtihon: ChatGPT, Claude, Gemini va boshqa AI saytlar yopiladi.\n🚫 Blok: o'rnatuvchilar, o'yinlar, torrent ishga tushmaydi.")
                 .parse_mode(ParseMode::Html)
@@ -1279,7 +1429,8 @@ async fn handle_callback(
             }
             let kb = computers_keyboard(&map, &config.self_ip, *exam.lock().unwrap(), *en.lock().unwrap(), *sleep_state.lock().unwrap());
             let _ = bot.edit_message_text(chat_id, msg_id,
-                format!("🖥 <b>Kompyuterlar</b> — {} ta\nBittasini tanlang yoki hammaga buyruq bering", map.len()))
+                format!("🖥 <b>Kompyuterlar</b> — 🏫 {}: {} ta\nBittasini tanlang yoki hammaga buyruq bering\n❓ — xonasi belgilanmagan (bosib, xonasini tanlang)",
+                    rooms::label(rooms::selected()), map.keys().filter(|ip| rooms::in_selection(ip)).count()))
                 .parse_mode(ParseMode::Html).reply_markup(kb).await;
             return Ok(());
         }
@@ -1345,7 +1496,7 @@ let progs = load_program_list();
             return Ok(());
         }
         "menu:exam" => {
-            let ex_val = *exam.lock().unwrap();
+            let ex_val = rooms::sel_exam();
             let _ = bot.edit_message_text(chat_id, msg_id, "🎓 Imtihon rejimi")
                 .reply_markup(exam_keyboard(ex_val)).await;
             return Ok(());
@@ -1379,7 +1530,8 @@ let progs = load_program_list();
 
         if target == "all_slaves" {
             let cmd = SlaveCommand { action: "uninstall".into(), program: None, value: None };
-            broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
+            // "BARCHA" — xona tanlovidan qat'i nazar
+            broadcast_to(&cmd, &slaves, &config.http_secret, Some(&config.self_ip), false).await;
             let _ = bot.edit_message_text(chat_id, msg_id,
                 "🗑️ Barcha Slavelar o'chirilmoqda...")
                 .reply_markup(menu_programs_kb()).await;
@@ -1452,7 +1604,8 @@ let progs = load_program_list();
         let bytes = warp::hyper::body::Bytes::from(buf);
 
         let ips: Vec<String> = if target == "all" {
-            { let mut v: Vec<String> = slaves.lock().unwrap().keys().cloned().collect(); if !v.contains(&config.self_ip) { v.push(config.self_ip.clone()); } v }
+            // Tanlangan xonadagi kompyuterlar
+            slaves.lock().unwrap().keys().filter(|ip| rooms::in_selection(ip)).cloned().collect()
         } else {
             vec![target.to_string()]
         };
@@ -1499,8 +1652,10 @@ let progs = load_program_list();
         }
         let mut text = format!("✅ {}\n🖥 Ish stoliga tushdi: {} ta", name, ok_n);
         if !failed.is_empty() {
-            failed.sort();
-            text.push_str(&format!("\n❌ Yetib bormadi ({} ta): {}", failed.len(), failed.join(", ")));
+            failed.sort_by_key(|ip| ip_key(ip));
+            let map = slaves.lock().unwrap().clone();
+            let names: Vec<String> = failed.iter().map(|ip| pc_label(&map, &config.self_ip, ip)).collect();
+            text.push_str(&format!("\n❌ Yetib bormadi ({} ta): {}", failed.len(), names.join(", ")));
         }
         let _ = bot.edit_message_text(chat_id, msg_id, text)
             .reply_markup(all_result_keyboard()).await;
@@ -1511,12 +1666,16 @@ let p: Vec<&str> = data.split(':').collect();
 
     // DASTUR RUXSAT/BLOKLASH
     if p.len() >= 3 && p[0] == "t" {
+        let program: String = match p[2].strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
+            Some(i) => match load_program_list().get(i) { Some(x) => x.clone(), None => return Ok(()) },
+            None => p[2..].join(":"),
+        };
         let cmd = SlaveCommand {
             action: p[1].into(),
-            program: Some(p[2].into()),
+            program: Some(program),
             value: None,
         };
-        broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
+        broadcast_to(&cmd, &slaves, &config.http_secret, Some(&config.self_ip), false).await;
         apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
         let kb = {
             let w = wl.lock().unwrap();
@@ -1532,7 +1691,7 @@ let p: Vec<&str> = data.split(':').collect();
             action: if p[1] == "allow" { "allowall".into() } else { "denyall".into() },
             program: None, value: None,
         };
-        broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
+        broadcast_to(&cmd, &slaves, &config.http_secret, Some(&config.self_ip), false).await;
         apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
         let kb = {
             let w = wl.lock().unwrap();
@@ -1559,7 +1718,7 @@ let p: Vec<&str> = data.split(':').collect();
             }
         };
         broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-        apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+        apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
         let cur = *vol_state.lock().unwrap();
             let _ = bot.edit_message_text(chat_id, msg_id,
                 format!("🔊 Ovoz boshqaruvi — hozir: {}%", cur))
@@ -1574,8 +1733,8 @@ let p: Vec<&str> = data.split(':').collect();
             program: None, value: None,
         };
         broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-        apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
-        let ex_val = *exam.lock().unwrap();
+        apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+        let ex_val = rooms::sel_exam();
         let _ = bot.edit_message_reply_markup(chat_id, msg_id)
             .reply_markup(exam_keyboard(ex_val)).await;
         return Ok(());
@@ -1591,8 +1750,9 @@ let p: Vec<&str> = data.split(':').collect();
         let host = windows_name(ip);
         let host_line = if host.is_empty() { String::new() }
             else { format!("\n💻 Windows nomi: {}", html_escape(&host)) };
+        let room = match rooms::room_of(ip) { 0 => "❓ belgilanmagan", 1 => "1-xona", _ => "2-xona" };
         let _ = bot.edit_message_text(chat_id, msg_id,
-            format!("🖥 <b>{}</b>\n<code>{}</code>{}", html_escape(&name), ip, host_line))
+            format!("🖥 <b>{}</b>\n<code>{}</code>{}\n🏫 Xona: {}", html_escape(&name), ip, host_line, room))
             .parse_mode(ParseMode::Html)
             .reply_markup(pc_actions_keyboard(ip)).await;
         return Ok(());
@@ -1633,7 +1793,7 @@ let p: Vec<&str> = data.split(':').collect();
         let action = p[1];
         let cmd = SlaveCommand { action: action.into(), program: None, value: None };
         let (ok_n, total) = broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-        apply_on_master(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+        apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
 
         let action_name = match action {
             "shutdown" => "⛔ Hamma o'chirilmoqda (30 soniya)",
@@ -1655,7 +1815,9 @@ let p: Vec<&str> = data.split(':').collect();
             other => other,
         };
         // +1 — master'ning o'zi (unda buyruq to'g'ridan-to'g'ri bajariladi)
-        let mut text = format!("{}\n🖥 Yetib bordi: {} / {} ta kompyuter", action_name, ok_n + 1, total + 1);
+        let me = rooms::master_selected() as usize;
+        let mut text = format!("{} — 🏫 {}\n🖥 Yetib bordi: {} / {} ta kompyuter",
+            action_name, rooms::label(rooms::selected()), ok_n + me, total + me);
         if ok_n < total {
             text.push_str(&format!("\n⚠️ {} tasi javob bermadi — yoqilgach 30 soniyada o'zi tenglashadi", total - ok_n));
         }
@@ -1730,6 +1892,8 @@ async fn main() {
         let initial_state = load_state();
         write_log(&format!("State: exam={}, vol={}%, sleep={}, monitor={}",
             initial_state.exam, initial_state.volume, initial_state.sleep, initial_state.monitor));
+
+        rooms::init(&config.self_ip, initial_state.exam, initial_state.monitor);
 
         let wl = Arc::new(Mutex::new(load_whitelist()));
         let en = Arc::new(Mutex::new(initial_state.monitor));

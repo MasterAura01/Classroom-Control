@@ -45,6 +45,12 @@
   .pc.offline { opacity: .55; }
   .pc .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pc .ip { color: var(--muted); font-size: 12px; }
+  .rooms { display: flex; gap: 4px; background: rgba(255,255,255,.1); padding: 3px; border-radius: 8px; }
+  .rooms button { background: transparent; color: #fff; border: 0; padding: 5px 12px; }
+  .rooms button:hover { background: rgba(255,255,255,.15); }
+  .rooms button.sel { background: #fff; color: #1d2433; }
+  .rtag { font-size: 11px; background: #eef0f4; color: #4a5263; border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
+  .rtag.none { background: #fff3e0; color: #b4690e; }
   .tag { font-size: 11px; background: #e8eefc; color: var(--blue); border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
   .progs { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
   .prog { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; border-bottom: 1px solid var(--line); }
@@ -71,6 +77,11 @@
 <body>
 <header>
   <h1>🏫 Classroom Control</h1>
+  <div class="rooms" id="roomTabs">
+    <button data-r="0" onclick="selRoom(0)">Hammasi</button>
+    <button data-r="1" onclick="selRoom(1)">1-xona</button>
+    <button data-r="2" onclick="selRoom(2)">2-xona</button>
+  </div>
   <span class="stat" id="hdrPcs">…</span>
   <span class="stat" id="hdrVol"></span>
   <span class="sp"></span>
@@ -106,7 +117,7 @@
 
   <!-- Hammaga -->
   <section class="card">
-    <h2>📢 Hammaga <span class="hint">barcha o'quvchi kompyuterlari</span></h2>
+    <h2>📢 Hammaga <span class="hint" id="allHint">barcha o'quvchi kompyuterlari</span></h2>
     <div class="row"><span class="lbl">⌨️ Klaviatura</span>
       <button onclick="toAll('block_input_on','Hamma kompyuterlarda klaviatura va sichqoncha bloklansinmi?\n(Bu kompyuter bloklanmaydi)')">🔒 Bloklash</button>
       <button onclick="toAll('block_input_off')">🔓 Ochish</button>
@@ -132,13 +143,14 @@
 
   <!-- Kompyuterlar -->
   <section class="card wide">
-    <h2>🖥 Kompyuterlar <span class="hint">bosing — alohida boshqarish</span></h2>
+    <h2>🖥 Kompyuterlar <span class="hint">bosing — alohida boshqarish · ❓ — xonasi belgilanmagan</span>
+      <span style="flex:1"></span><button id="identBtn" onclick="identify()">📍 Xonani kompyuterlarda so'rash</button></h2>
     <div class="pcs" id="pcs"><span class="muted">Yuklanmoqda…</span></div>
   </section>
 
   <!-- Dasturlar -->
   <section class="card">
-    <h2>📋 Dasturlar <span class="hint" id="progCount"></span></h2>
+    <h2>📋 Dasturlar <span class="hint" id="progCount"></span> <span class="hint">· ikkala xona uchun umumiy</span></h2>
     <div class="row">
       <input type="text" id="progFilter" placeholder="🔍 Qidirish…" oninput="renderProgs()" style="flex:1">
       <button onclick="toAll('allowall','Hamma dasturlarga ruxsat berilsinmi?')">✅ Hammasi</button>
@@ -175,6 +187,8 @@
       <button onclick="one('cancel')">🛑 Bekor</button></div>
     <div class="grp">🧹 Tozalash</div>
     <div class="row"><button class="danger" onclick="one('full_reset_now','Hozir tozalansinmi? Ish stolidagi fayllar o\'chadi!')">🧹 Hozir tozalash</button></div>
+    <div class="grp">🏫 Xona</div>
+    <div class="row"><button id="r1btn" onclick="setRoom(1)">1-xona</button><button id="r2btn" onclick="setRoom(2)">2-xona</button></div>
     <div class="grp">✏️ Nom</div>
     <div class="row"><input type="text" id="pcName" maxlength="20" placeholder="Masalan: 3-parta" style="flex:1"><button class="pri" onclick="rename()">Saqlash</button></div>
     <div class="row" style="justify-content:flex-end;margin:12px 0 0"><button onclick="closePc()">Yopish</button></div>
@@ -234,9 +248,15 @@ async function refresh() {
   }
 }
 
+const RNAME = ['Hammasi', '1-xona', '2-xona'];
+function inSel(p) { const r = p.room || 1; return S.room_sel === 0 || r === S.room_sel; }
+
 function render() {
-  const on = S.pcs.filter(p => p.online).length;
-  $('hdrPcs').innerHTML = '<span class="dot on"></span>' + on + ' / ' + S.pcs.length + ' kompyuter yoqiq';
+  document.querySelectorAll('#roomTabs button').forEach(b => b.classList.toggle('sel', +b.dataset.r === S.room_sel));
+  $('allHint').textContent = S.room_sel === 0 ? 'ikkala xona' : RNAME[S.room_sel] + ' kompyuterlari';
+  const shown = S.pcs.filter(inSel);
+  const on = shown.filter(p => p.online).length;
+  $('hdrPcs').innerHTML = '<span class="dot on"></span>' + on + ' / ' + shown.length + ' kompyuter yoqiq';
   $('hdrVol').textContent = '🔊 ' + S.vol + '%';
   $('tMonitor').checked = S.monitor;
   $('tExam').checked = S.exam;
@@ -244,17 +264,18 @@ function render() {
   $('tSleep').checked = !S.sleep;
   $('tReset').checked = S.reset_next;
 
-  $('pcs').innerHTML = S.pcs.length ? S.pcs.map((p, i) =>
+  $('pcs').innerHTML = shown.length ? S.pcs.map((p, i) => !inSel(p) ? '' :
     '<div class="pc ' + (p.online ? '' : 'offline') + '" onclick="openPc(' + i + ')">' +
       '<div class="nm"><span class="dot ' + (p.online ? 'on' : 'off') + '"></span>' + esc(p.name) +
-      (p.master ? '<span class="tag">shu kompyuter</span>' : '') + '</div>' +
+      (p.master ? '<span class="tag">shu kompyuter</span>' : '') +
+      (p.room ? '<span class="rtag">' + RNAME[p.room] + '</span>' : '<span class="rtag none">❓</span>') + '</div>' +
       '<div class="ip">' + esc(p.ip) + (p.host ? ' · ' + esc(p.host) : '') + '</div></div>'
   ).join('') : '<span class="muted">Hali kompyuter topilmadi. O\'quvchi kompyuterlarida Slave.exe ishga tushirilganmi?</span>';
 
   // fayl uchun ro'yxat (tanlov saqlanadi)
   const sel = $('fileTarget'), prev = sel.value;
-  sel.innerHTML = '<option value="all">🖥 Hammasiga (' + S.pcs.length + ' ta)</option>' +
-    S.pcs.map(p => '<option value="' + esc(p.ip) + '">' + esc(p.name) + ' — ' + esc(p.ip) + '</option>').join('');
+  sel.innerHTML = '<option value="all">🖥 ' + RNAME[S.room_sel] + ' — hammasiga (' + shown.length + ' ta)</option>' +
+    shown.map(p => '<option value="' + esc(p.ip) + '">' + esc(p.name) + ' — ' + esc(p.ip) + '</option>').join('');
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
 
   renderProgs();
@@ -316,6 +337,8 @@ function openPc(i) {
   $('pcSub').textContent = curPc.ip + (curPc.host ? ' · Windows nomi: ' + curPc.host : '') +
     (curPc.online ? ' · yoqiq' : ' · javob bermayapti') + (curPc.master ? ' · SHU KOMPYUTER' : '');
   $('pcName').value = '';
+  $('r1btn').classList.toggle('sel', curPc.room === 1);
+  $('r2btn').classList.toggle('sel', curPc.room === 2);
   $('pcModal').classList.add('show');
 }
 function closePc() { $('pcModal').classList.remove('show'); curPc = null; }
@@ -330,6 +353,27 @@ async function one(action, a, b) {
       (action === 'block_input_on' ? '\nBlokdan chiqish: Ctrl+Alt+Del.' : '');
   if (ask && !confirm(curPc.name + ': ' + ask)) return;
   try { await send(curPc.ip, action, value); } catch (e) { toast('❌ Xato: ' + e.message, true); }
+}
+
+async function identify() {
+  if (!confirm('Tanlangan xonadagi har bir kompyuter ekranida "Bu kompyuter qaysi xonada?" oynasi chiqadi.\nXonada yurib, har birida HA (1-xona) yoki YO\'Q (2-xona) ni bosasiz.\n\nYuborilsinmi?')) return;
+  const b = $('identBtn'); b.disabled = true;
+  try { const r = await post('/api/identify', {}); toast('📍 ' + r.text, !r.ok); }
+  catch (e) { toast('❌ Xato: ' + e.message, true); }
+  b.disabled = false;
+}
+
+async function selRoom(n) {
+  try { await post('/api/room', { select: n }); await refresh(); } catch (e) { toast('❌ Xato: ' + e.message, true); }
+}
+
+async function setRoom(n) {
+  if (!curPc) return;
+  try {
+    await post('/api/room', { ip: curPc.ip, room: n });
+    toast('🏫 ' + curPc.name + ' — ' + RNAME[n]);
+    closePc(); refresh();
+  } catch (e) { toast('❌ Xato: ' + e.message, true); }
 }
 
 async function rename() {

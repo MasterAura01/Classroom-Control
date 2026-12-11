@@ -245,6 +245,33 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(warp::reply::json(&api_file(&st, &target, name, body).await))
         });
 
+    // Xona: {"select": 0|1|2} — tanlash; {"ip": "...", "room": 1|2} — kompyuterni belgilash
+    let room = warp::post()
+        .and(warp::path!("api" / "room"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .and_then(|body: serde_json::Value| async move {
+            if let Some(n) = body["select"].as_u64() {
+                rooms::set_selected(n as u8);
+            }
+            if let (Some(ip), Some(n)) = (body["ip"].as_str(), body["room"].as_u64()) {
+                rooms::set_room(ip, n as u8);
+            }
+            Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({"ok": true})))
+        });
+
+    let identify = warp::post()
+        .and(warp::path!("api" / "identify"))
+        .and(auth())
+        .and(st_f.clone())
+        .and_then(|st: Arc<AppState>| async move {
+            let (ok, total) = identify_pcs(&st.slaves, &st.config).await;
+            Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({
+                "ok": ok == total,
+                "text": format!("{} / {} kompyuter ekranida \"qaysi xonada?\" oynasi chiqdi. Har birida HA = 1-xona, YO'Q = 2-xona.", ok, total)
+            })))
+        });
+
     let scan = warp::post()
         .and(warp::path!("api" / "scan"))
         .and(auth())
@@ -253,7 +280,7 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(warp::reply::json(&api_scan(&st).await))
         });
 
-    page.or(state).or(cmd).or(name).or(file).or(scan)
+    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify)
 }
 
 // ---------------------------------------------
@@ -286,7 +313,7 @@ async fn api_state(st: &AppState) -> serde_json::Value {
     let c = &st.config;
     let map = st.slaves.lock().unwrap().clone();
     let mut ips: Vec<String> = map.keys().cloned().collect();
-    ips.sort();
+    ips.sort_by_key(|ip| ip_key(ip));
     // master birinchi
     ips.sort_by_key(|ip| if *ip == c.self_ip { 0 } else { 1 });
     let online = ping_all(st, &ips).await;
@@ -297,6 +324,7 @@ async fn api_state(st: &AppState) -> serde_json::Value {
         "host": windows_name(ip),
         "online": online.contains(ip),
         "master": *ip == c.self_ip,
+        "room": rooms::room_of(ip),
     })).collect();
 
     let progs = load_program_list();
@@ -306,8 +334,10 @@ async fn api_state(st: &AppState) -> serde_json::Value {
     })).collect();
 
     serde_json::json!({
-        "monitor": *st.en.lock().unwrap(),
-        "exam": *st.exam.lock().unwrap(),
+        // tanlangan xona(lar)ning holati
+        "room_sel": rooms::selected(),
+        "monitor": rooms::sel_monitor(),
+        "exam": rooms::sel_exam(),
         "vol": *st.vol.lock().unwrap(),
         "sleep": *st.sleep.lock().unwrap(),
         "exe_block": exe_block_enabled(),
@@ -333,19 +363,24 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
     write_log(&format!("PANEL: {} -> {}", action, target));
 
     if target == "all" {
-        let (ok_n, total) = broadcast(&cmd, &st.slaves, &c.http_secret, Some(&c.self_ip)).await;
+        // Dastur ruxsatlari — umumiy (ikkala xonaga); qolgan buyruqlar — tanlangan xonaga
+        let global = matches!(action.as_str(), "allow" | "deny" | "allowall" | "denyall");
+        let (ok_n, total) = broadcast_to(&cmd, &st.slaves, &c.http_secret, Some(&c.self_ip), !global).await;
         // O'qituvchi shu kompyuterda o'tiribdi: blok/o'chirish/tozalash bu yerga qo'llanmaydi
-        // (kerak bo'lsa — ro'yxatdan shu kompyuterni alohida tanlang)
+        // (kerak bo'lsa — ro'yxatdan shu kompyuterni alohida tanlang).
+        // Master tanlangan xonada bo'lmasa — unga umuman qo'llanmaydi.
         let skip_self = matches!(action.as_str(),
-            "block_input_on" | "shutdown" | "restart" | "full_reset_now");
+            "block_input_on" | "shutdown" | "restart" | "full_reset_now")
+            || (!global && !rooms::master_selected());
         if !skip_self {
             apply_on_master(&cmd, &st.wl, &st.en, &st.exam, &st.vol, &st.sleep, c.self_apply_destructive);
         }
-        let mut text = format!("Yetib bordi: {} / {} ta o'quvchi kompyuteri", ok_n, total);
+        let mut text = format!("{}: {} / {} ta o'quvchi kompyuteriga yetib bordi",
+            if global { "Hammasi" } else { rooms::label(rooms::selected()) }, ok_n, total);
         if ok_n < total {
             text.push_str(&format!(" — {} tasi javob bermadi", total - ok_n));
         }
-        if skip_self {
+        if skip_self && rooms::master_selected() {
             text.push_str(" (bu kompyuterga qo'llanmadi)");
         }
         serde_json::json!({"ok": ok_n == total, "text": text})
@@ -371,9 +406,8 @@ async fn api_file(st: &AppState, target: &str, name: String,
                   bytes: warp::hyper::body::Bytes) -> serde_json::Value {
     let c = &st.config;
     let ips: Vec<String> = if target == "all" {
-        let mut v: Vec<String> = st.slaves.lock().unwrap().keys().cloned().collect();
-        if !v.contains(&c.self_ip) { v.push(c.self_ip.clone()); }
-        v
+        // Tanlangan xonadagi kompyuterlar
+        st.slaves.lock().unwrap().keys().filter(|ip| rooms::in_selection(ip)).cloned().collect()
     } else {
         vec![target.to_string()]
     };

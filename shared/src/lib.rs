@@ -16,6 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::BlockInput;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, ShowWindow, SW_MINIMIZE, IsWindowVisible,
     MessageBoxW, MB_OK, MB_ICONWARNING, MB_SYSTEMMODAL,
+    MB_YESNOCANCEL, MB_ICONQUESTION, MB_TOPMOST, MB_SETFOREGROUND, IDYES, IDNO,
     SetWindowsHookExW, UnhookWindowsHookEx, CallNextHookEx, GetMessageW, PostThreadMessageW,
     SetTimer, HHOOK, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WM_TIMER,
 };
@@ -385,6 +386,23 @@ pub fn message_box(text: &str) {
         MessageBoxW(HWND(0 as _), PCWSTR(t.as_ptr()), PCWSTR(title.as_ptr()),
             MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
     }
+}
+
+/// Kompyuter ekranida so'rash: "Bu kompyuter qaysi xonada?"
+/// Qaytaradi: 1, 2 yoki 0 (o'tkazib yuborildi)
+pub fn ask_room(label: &str) -> u8 {
+    let text: Vec<u16> = format!(
+        "Bu kompyuter qaysi xonada?\n\n{}\n\n\
+         HA (Да)  —  1-xona\n\
+         YO'Q (Нет)  —  2-xona\n\
+         BEKOR (Отмена)  —  o'tkazib yuborish", label)
+        .encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "Classroom Control — xona".encode_utf16().chain(std::iter::once(0)).collect();
+    let r = unsafe {
+        MessageBoxW(HWND(0 as _), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()),
+            MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_SYSTEMMODAL)
+    };
+    if r == IDYES { 1 } else if r == IDNO { 2 } else { 0 }
 }
 
 pub fn save_whitelist(set: &HashSet<String>) {

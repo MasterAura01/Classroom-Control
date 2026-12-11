@@ -9,6 +9,31 @@ use shared::*;
 use tokio::time::{sleep, Duration};
 use sha2::{Sha256, Digest};
 
+/// Hozirgi master manzili (xona javobini yuborish uchun)
+static CURRENT_MASTER: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
+
+fn current_master() -> &'static Mutex<String> {
+    CURRENT_MASTER.get_or_init(|| Mutex::new(String::new()))
+}
+
+/// O'qituvchi ekrandagi oynada xonani tanladi — master'ga yuboramiz
+async fn report_room(room: u8, secret: &str) {
+    let master = current_master().lock().unwrap().clone();
+    let ip = local_ip_address::local_ip().map(|i| i.to_string()).unwrap_or_default();
+    let body = serde_json::json!({
+        "ip": ip, "mac": get_mac_address(), "hostname": pc_name(), "room": room,
+    });
+    let ok = reqwest::Client::new()
+        .post(format!("http://{}:{}/register", master, MASTER_PORT))
+        .header("X-Secret", secret)
+        .json(&body)
+        .timeout(Duration::from_secs(5))
+        .send().await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false);
+    write_log(&format!("XONA: {}-xona tanlandi, master'ga {}", room, if ok { "yuborildi" } else { "YETIB BORMADI" }));
+}
+
 fn get_secret() -> String {
     DEFAULT_HTTP_SECRET.to_string()
 }
@@ -34,6 +59,7 @@ async fn register_loop(
 
     loop {
         attempt += 1;
+        *current_master().lock().unwrap() = master_ip.clone();
         let current_ip = local_ip_address::local_ip()
             .map(|i| i.to_string())
             .unwrap_or_else(|_| my_ip.clone());
@@ -227,6 +253,17 @@ async fn main() {
             .and_then(|hdr: Option<String>, c: SlaveCommand, (w,e,x,sec): (Arc<Mutex<HashSet<String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, String)| async move {
                 if hdr.as_deref() != Some(&sec) {
                     return Err(warp::reject::custom(Unauthorized));
+                }
+                // "Bu kompyuter qaysi xonada?" — ekranda so'raymiz, javobni master'ga
+                if c.action == "identify" {
+                    let label = c.program.clone().unwrap_or_default();
+                    let sec2 = sec.clone();
+                    tokio::spawn(async move {
+                        let room = tokio::task::spawn_blocking(move || ask_room(&label))
+                            .await.unwrap_or(0);
+                        if room > 0 { report_room(room, &sec2).await; }
+                    });
+                    return Ok(warp::reply::json(&"ok"));
                 }
                 let (w2, e2, x2, c2) = (w.clone(), e.clone(), x.clone(), c.clone());
                 let _ = tokio::task::spawn_blocking(move || apply_command(&c2, &w2, &e2, &x2));
