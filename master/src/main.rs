@@ -830,16 +830,24 @@ async fn push_slave_update(bytes: Vec<u8>, slaves: &SlaveList, config: &Config) 
     for ip in ips {
         let (cl, sec, h, b) = (cl.clone(), config.http_secret.clone(), hash.clone(), body.clone());
         set.spawn(async move {
-            cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
+            let ok = cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
                 .header("X-Secret", &sec).header("X-Hash", &h)
                 .body(b).ssend().await
-                .map(|r| r.status().is_success()).unwrap_or(false)
+                .map(|r| r.status().is_success()).unwrap_or(false);
+            (ip, ok)
         });
     }
     let mut ok = 0;
+    let mut failed: Vec<String> = Vec::new();
     while let Some(r) = set.join_next().await {
-        if let Ok(true) = r { ok += 1; }
+        match r {
+            Ok((_, true)) => ok += 1,
+            Ok((ip, false)) => failed.push(ip),
+            Err(_) => {}
+        }
     }
+    // Yetib bormaganlar (o'chiq kompyuterlar) — yonishi bilan darhol oladi (5 daqiqa kutmaydi)
+    pending::retry_now(&failed);
     write_log(&format!("SLAVE YANGILANISHI: {} / {} (hash {})", ok, total, &hash[..16]));
     (ok, total, hash)
 }

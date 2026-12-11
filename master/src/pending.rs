@@ -49,6 +49,13 @@ pub fn set(bytes: &warp::hyper::body::Bytes, hash: &str, pushing: &[String]) {
     *cell().lock().unwrap() = Some(Pending { hash: hash.to_string(), bytes: bytes.clone(), tried });
 }
 
+/// To'g'ridan-to'g'ri yuborish yetib bormagan kompyuterlar: keyingi ulanishda darhol yuboriladi
+pub fn retry_now(ips: &[String]) {
+    if let Some(p) = cell().lock().unwrap().as_mut() {
+        for ip in ips { p.tried.remove(ip); }
+    }
+}
+
 /// Ro'yxatdan o'tishda chaqiriladi. Slave eski bo'lsa — yangilanishni yuboradi.
 pub fn check(ip: &str, ver: Option<&str>, secret: &str) {
     if ip == rooms::master() { return; }
