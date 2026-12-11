@@ -471,6 +471,151 @@ pub fn message_box(text: &str) {
     }
 }
 
+// =============================================
+// KLAVIATURA BLOKINI ESLAB QOLISH
+// =============================================
+// Kompyuter qayta yoqilsa, Slave yangilansa yoki hisob almashsa — blok qayta tushadi.
+// Ehtiyot: 3 soatdan eski blok qo'yilmaydi (o'qituvchi yechishni unutgan bo'lsa).
+
+const BLOCK_MAX_SECS: u64 = 3 * 3600;
+
+fn block_flag_path() -> PathBuf { install_dir().join("input_block.flag") }
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn save_block_flag(on: bool) {
+    if on {
+        let _ = fs::create_dir_all(install_dir());
+        let _ = fs::write(block_flag_path(), now_secs().to_string());
+    } else {
+        let _ = fs::remove_file(block_flag_path());
+    }
+}
+
+/// Dastur ishga tushganda: blok eslab qolingan bo'lsa — qayta qo'yamiz
+pub fn restore_input_block() {
+    let Ok(t) = fs::read_to_string(block_flag_path()) else { return };
+    let since = t.trim().parse::<u64>().unwrap_or(0);
+    if now_secs().saturating_sub(since) > BLOCK_MAX_SECS {
+        let _ = fs::remove_file(block_flag_path());
+        write_log("Klaviatura bloki 3 soatdan eski — qo'yilmadi");
+        return;
+    }
+    write_log("Klaviatura bloki tiklandi (qayta ishga tushishdan oldin yoqilgan edi)");
+    let _ = block_input_permanent();
+}
+
+// =============================================
+// O'QITUVCHIDAN XABAR (ekranda)
+// =============================================
+pub fn show_teacher_message(text: &str) {
+    let t: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "O'qituvchidan xabar".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(HWND(0 as _), PCWSTR(t.as_ptr()), PCWSTR(title.as_ptr()),
+            MB_OK | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION
+                | MB_TOPMOST | MB_SETFOREGROUND | MB_SYSTEMMODAL);
+    }
+    write_log("Xabar ko'rsatildi");
+}
+
+// =============================================
+// EKRAN RASMI
+// =============================================
+static DPI_ONCE: std::sync::Once = std::sync::Once::new();
+
+/// Barcha monitorlar bitta rasmda (JPEG). Eni `max_w` dan katta bo'lsa — kichraytiriladi.
+/// Qulf ekranida / UAC oynasida — None.
+pub fn capture_screen_jpeg(max_w: u32, quality: u8) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi as gdi;
+    use windows::Win32::UI::WindowsAndMessaging as wm;
+    // Ekran 125%/150% masshtabda bo'lsa ham, to'liq o'lchamda olish uchun
+    DPI_ONCE.call_once(|| unsafe { let _ = wm::SetProcessDPIAware(); });
+    unsafe {
+        let x = wm::GetSystemMetrics(wm::SM_XVIRTUALSCREEN);
+        let y = wm::GetSystemMetrics(wm::SM_YVIRTUALSCREEN);
+        let w = wm::GetSystemMetrics(wm::SM_CXVIRTUALSCREEN);
+        let h = wm::GetSystemMetrics(wm::SM_CYVIRTUALSCREEN);
+        if w <= 0 || h <= 0 { return None; }
+
+        let screen = gdi::GetDC(HWND(0 as _));
+        if screen.is_invalid() { return None; }
+        let mem = gdi::CreateCompatibleDC(screen);
+        let bmp = gdi::CreateCompatibleBitmap(screen, w, h);
+        let old = gdi::SelectObject(mem, bmp);
+        let copied = gdi::BitBlt(mem, 0, 0, w, h, screen, x, y, gdi::SRCCOPY | gdi::CAPTUREBLT).is_ok();
+
+        let mut bi = gdi::BITMAPINFO::default();
+        bi.bmiHeader.biSize = std::mem::size_of::<gdi::BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h; // yuqoridan pastga
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = gdi::BI_RGB.0;
+        let mut buf = vec![0u8; w as usize * h as usize * 4];
+        let lines = if copied {
+            gdi::GetDIBits(mem, bmp, 0, h as u32, Some(buf.as_mut_ptr() as *mut _), &mut bi, gdi::DIB_RGB_COLORS)
+        } else { 0 };
+
+        gdi::SelectObject(mem, old);
+        let _ = gdi::DeleteObject(bmp);
+        let _ = gdi::DeleteDC(mem);
+        gdi::ReleaseDC(HWND(0 as _), screen);
+
+        if lines <= 0 { return None; }
+        encode_bgra_jpeg(&buf, w as u32, h as u32, max_w, quality)
+    }
+}
+
+/// BGRA rasmni kichraytirib (o'rtacha qiymat bilan) JPEG qilish
+pub fn encode_bgra_jpeg(buf: &[u8], w: u32, h: u32, max_w: u32, quality: u8) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || buf.len() < (w * h * 4) as usize { return None; }
+    let max_w = max_w.clamp(64, 4096);
+    let (tw, th) = if w > max_w {
+        (max_w, ((h as u64 * max_w as u64) / w as u64).max(1) as u32)
+    } else { (w, h) };
+    let (tw, th) = (tw.min(65535), th.min(65535));
+
+    let pixels: Vec<u8> = if (tw, th) == (w, h) {
+        buf[..(w * h * 4) as usize].to_vec()
+    } else {
+        let mut out = vec![0u8; (tw * th * 4) as usize];
+        for ty in 0..th {
+            let y0 = (ty as u64 * h as u64 / th as u64) as u32;
+            let y1 = (((ty + 1) as u64 * h as u64 / th as u64) as u32).max(y0 + 1).min(h);
+            for tx in 0..tw {
+                let x0 = (tx as u64 * w as u64 / tw as u64) as u32;
+                let x1 = (((tx + 1) as u64 * w as u64 / tw as u64) as u32).max(x0 + 1).min(w);
+                let mut acc = [0u32; 3];
+                for sy in y0..y1 {
+                    let row = (sy * w) as usize * 4;
+                    for sx in x0..x1 {
+                        let i = row + sx as usize * 4;
+                        acc[0] += buf[i] as u32;
+                        acc[1] += buf[i + 1] as u32;
+                        acc[2] += buf[i + 2] as u32;
+                    }
+                }
+                let n = (y1 - y0) * (x1 - x0);
+                let o = ((ty * tw + tx) * 4) as usize;
+                out[o] = (acc[0] / n) as u8;
+                out[o + 1] = (acc[1] / n) as u8;
+                out[o + 2] = (acc[2] / n) as u8;
+                out[o + 3] = 255;
+            }
+        }
+        out
+    };
+    let mut jpg: Vec<u8> = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpg, quality.clamp(20, 95))
+        .encode(&pixels, tw as u16, th as u16, jpeg_encoder::ColorType::Bgra)
+        .ok()?;
+    Some(jpg)
+}
+
 /// Kompyuter ekranida so'rash: "Bu kompyuter qaysi xonada?"
 /// Qaytaradi: 1, 2 yoki 0 (o'tkazib yuborildi)
 pub fn ask_room(label: &str) -> u8 {
@@ -1991,8 +2136,12 @@ pub fn apply_command(
         "volume" => if let Some(v) = cmd.value { if let Err(e) = set_volume(v as u8) { write_log(&format!("Ovoz xato: {}", e)); } },
         "mute" => { if let Err(e) = set_mute(true) { write_log(&format!("Mute xato: {}", e)); } },
         "unmute" => { if let Err(e) = set_mute(false) { write_log(&format!("Unmute xato: {}", e)); } },
-        "block_input_on" => { let _ = block_input_permanent(); },
-        "block_input_off" => { let _ = unblock_input(); },
+        "block_input_on" => { save_block_flag(true); let _ = block_input_permanent(); },
+        "block_input_off" => { save_block_flag(false); let _ = unblock_input(); },
+        "message" => {
+            let t = cmd.program.clone().unwrap_or_default();
+            if !t.trim().is_empty() { std::thread::spawn(move || show_teacher_message(&t)); }
+        }
 
         "exam_on" => {
             block_ai_sites();

@@ -331,6 +331,26 @@ pub fn routes(st: Arc<AppState>)
                 "ok": true, "text": format!("Saqlandi: {} ta sayt", list.len())})))
         });
 
+    // Ekran rasmi: /api/screen?ip=..&w=..&q=..
+    let screen = warp::get()
+        .and(warp::path!("api" / "screen"))
+        .and(auth())
+        .and(warp::query::<HashMap<String, String>>())
+        .and(st_f.clone())
+        .and_then(|q: HashMap<String, String>, st: Arc<AppState>| async move {
+            let ip = q.get("ip").cloned().unwrap_or_default();
+            let w = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(480).clamp(160, 1920);
+            let ql = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(55).clamp(20, 90);
+            let resp = match get_screen(&ip, &st.config, w, ql).await {
+                Some(j) => warp::http::Response::builder()
+                    .header("Content-Type", "image/jpeg")
+                    .header("Cache-Control", "no-store")
+                    .body(warp::hyper::Body::from(j)),
+                None => warp::http::Response::builder().status(503).body(warp::hyper::Body::empty()),
+            };
+            Ok::<_, warp::Rejection>(resp.unwrap_or_default())
+        });
+
     let scan = warp::post()
         .and(warp::path!("api" / "scan"))
         .and(auth())
@@ -339,7 +359,7 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(warp::reply::json(&api_scan(&st).await))
         });
 
-    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update).or(sites)
+    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update).or(sites).or(screen)
 }
 
 // ---------------------------------------------
@@ -441,7 +461,7 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
         // (kerak bo'lsa — ro'yxatdan shu kompyuterni alohida tanlang).
         // Master tanlangan xonada bo'lmasa — unga umuman qo'llanmaydi.
         let skip_self = matches!(action.as_str(),
-            "block_input_on" | "shutdown" | "restart" | "full_reset_now" | "uninstall")
+            "block_input_on" | "shutdown" | "restart" | "full_reset_now" | "uninstall" | "message")
             || (!global && !rooms::master_selected());
         if !skip_self {
             apply_on_master(&cmd, &st.wl, &st.en, &st.exam, &st.vol, &st.sleep, c.self_apply_destructive);

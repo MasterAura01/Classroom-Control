@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 
 use std::sync::{Arc, Mutex};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::windows::process::CommandExt;
 use warp::Filter;
@@ -217,6 +217,7 @@ async fn main() {
             return; // allaqachon ishlayapti (qo'riqchi har daqiqada tekshiradi)
         }
         unfreeze_on_start();
+        restore_input_block();
         // Oddiy (admin bo'lmagan) hisobda: hosts, registry, firewall, blok ishlamaydi
         if !is_admin() {
             write_log("OGOHLANTIRISH: Slave admin huquqisiz ishlayapti — bu Windows hisobi Administratorlar guruhida emas. Nazorat, imtihon va blok to'liq ishlamaydi.");
@@ -355,7 +356,32 @@ let sec_file = secret.clone();
             });
 
 write_log(&format!("HTTP server on {}", MASTER_PORT));
-        warp::serve(cmd.or(update).or(ping).or(progs).or(file_route)).run(([0,0,0,0], MASTER_PORT)).await;
+        // Ekran rasmi (JPEG): /screen?w=<eni>&q=<sifat> — faqat master so'raganda olinadi
+        let sec_scr = secret.clone();
+        let screen = warp::get()
+            .and(warp::path("screen"))
+            .and(warp::header::optional::<String>("X-Secret"))
+            .and(warp::query::<HashMap<String, String>>())
+            .and(warp::any().map(move || sec_scr.clone()))
+            .and_then(|hdr: Option<String>, q: HashMap<String, String>, sec: String| async move {
+                if hdr.as_deref() != Some(&sec) {
+                    return Err(warp::reject::custom(Unauthorized));
+                }
+                let w = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(800);
+                let ql = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(60);
+                let jpg = tokio::task::spawn_blocking(move || capture_screen_jpeg(w, ql))
+                    .await.ok().flatten();
+                let resp = match jpg {
+                    Some(j) => warp::http::Response::builder()
+                        .header("Content-Type", "image/jpeg")
+                        .header("Cache-Control", "no-store")
+                        .body(j),
+                    None => warp::http::Response::builder().status(503).body(Vec::new()),
+                };
+                Ok::<_, warp::Rejection>(resp.unwrap_or_default())
+            });
+
+        warp::serve(cmd.or(update).or(ping).or(progs).or(file_route).or(screen)).run(([0,0,0,0], MASTER_PORT)).await;
         return;
     }
 

@@ -71,6 +71,19 @@
   .muted { color: var(--muted); }
   #lost { display: none; position: fixed; inset: 0; background: rgba(243,245,248,.96); z-index: 30; align-items: center; justify-content: center; text-align: center; font-size: 16px; }
   #lost.show { display: flex; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .shot { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fafbfd; cursor: pointer; }
+  .shot:hover { border-color: #b9c9f2; }
+  .shot .img { aspect-ratio: 16 / 9; background: #1d2433; display: flex; align-items: center; justify-content: center; color: #8a93a6; font-size: 12px; }
+  .shot img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .shot .cap { padding: 5px 8px; font-size: 12px; display: flex; justify-content: space-between; }
+  #viewer { position: fixed; inset: 0; background: rgba(10,12,20,.92); display: none; flex-direction: column; z-index: 15; }
+  #viewer.show { display: flex; }
+  #viewer .bar { display: flex; gap: 8px; align-items: center; padding: 10px 16px; color: #fff; }
+  #viewer .bar b { font-size: 15px; }
+  #viewer .bar .sp { flex: 1; }
+  #viewer .stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0 16px 16px; min-height: 0; }
+  #viewer .stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; background: #000; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -149,6 +162,9 @@
     <div class="row"><span class="lbl">🚫 EXE blok</span>
       <span class="muted" style="font-size:12px">— 🛡 Nazorat bo'limida (yoqish/o'chirish)</span>
     </div>
+    <div class="row"><span class="lbl">💬 Xabar</span>
+      <button onclick="msgAll()">💬 Hammaga xabar</button>
+    </div>
     <div class="row"><span class="lbl">📦 Slave</span>
       <button onclick="$('slaveInput').click()">📥 Yangilash (Slave.exe)</button>
       <button class="danger" onclick="uninstallSlaves()">🗑 Barchasini o'chirish</button>
@@ -162,6 +178,20 @@
     <h2>🖥 Kompyuterlar <span class="hint">bosing — alohida boshqarish · ❓ — xonasi belgilanmagan</span>
       <span style="flex:1"></span><button id="identBtn" onclick="identify()">📍 Xonani kompyuterlarda so'rash</button></h2>
     <div class="pcs" id="pcs"><span class="muted">Yuklanmoqda…</span></div>
+  </section>
+
+  <!-- Ekranlar -->
+  <section class="card wide">
+    <h2>📺 Ekranlar <span class="hint" id="shotHint">tanlangan xonadagi kompyuterlar ekrani · bosing — kattalashtirish</span>
+      <span style="flex:1"></span>
+      <select id="shotSpeed" title="Yangilanish tezligi" onchange="saveSpeed()">
+        <option value="1000">⚡ har 1 soniyada</option>
+        <option value="2000">har 2 soniyada</option>
+        <option value="3000">har 3 soniyada</option>
+        <option value="5000">har 5 soniyada (tarmoq sekin bo'lsa)</option>
+      </select>
+      <button id="shotBtn" class="pri" onclick="toggleShots()">▶ Ko'rishni boshlash</button></h2>
+    <div class="shots" id="shots"><span class="muted">"Ko'rishni boshlash" ni bosing. Ekranlar faqat shu bo'lim yoqiq turganda olinadi.</span></div>
   </section>
 
   <!-- Dasturlar -->
@@ -203,6 +233,8 @@
       <button onclick="one('cancel')">🛑 Bekor</button></div>
     <div class="grp">🧹 Tozalash</div>
     <div class="row"><button class="danger" onclick="one('full_reset_now','Hozir tozalansinmi? Ish stolidagi fayllar o\'chadi!')">🧹 Hozir tozalash</button></div>
+    <div class="grp">📺 Ekran / 💬 Xabar</div>
+    <div class="row"><button onclick="openViewer(curPc); closePc()">📺 Ekranni ko'rish</button><button onclick="pcMsg()">💬 Xabar yuborish</button></div>
     <div class="grp">🚫 EXE blok (o'rnatuvchi, o'yinlar)</div>
     <div class="row"><button onclick="one('exe_block_on')">🚫 Bloklash</button><button onclick="one('exe_block_off')">✅ Ochish</button></div>
     <div class="grp">🏫 Xona</div>
@@ -219,6 +251,19 @@
     </div>
     <div class="row" style="justify-content:flex-end;margin:12px 0 0"><button onclick="closePc()">Yopish</button></div>
   </div>
+</div>
+
+<div id="viewer">
+  <div class="bar">
+    <b id="vTitle"></b><span id="vInfo" class="muted" style="color:#aab"></span>
+    <span class="sp"></span>
+    <button onclick="vAct('block_input_on')">🔒 Bloklash</button>
+    <button onclick="vAct('block_input_off')">🔓 Ochish</button>
+    <button onclick="vMsg()">💬 Xabar</button>
+    <button onclick="vSave()">💾 Saqlash</button>
+    <button onclick="closeViewer()">✖ Yopish</button>
+  </div>
+  <div class="stage"><img id="vImg" alt=""></div>
 </div>
 
 <div id="toasts"></div>
@@ -393,6 +438,115 @@ async function identify() {
   b.disabled = false;
 }
 
+// ---- ekranlar ----
+let shotsOn = false, shotTimer = null, viewPc = null, viewTimer = null, viewBlob = null;
+const shotUrls = {};
+
+async function fetchShot(ip, w, q) {
+  const r = await fetch('/api/screen?ip=' + encodeURIComponent(ip) + '&w=' + w + '&q=' + q, { headers: { 'X-Panel-Token': TOKEN } });
+  if (!r.ok) return null;
+  return await r.blob();
+}
+
+function speedMs() { return +$('shotSpeed').value || 1000; }
+function saveSpeed() { try { localStorage.setItem('cc_speed', $('shotSpeed').value); } catch (e) {} }
+try { const v = localStorage.getItem('cc_speed'); if (v) $('shotSpeed').value = v; } catch (e) {}
+
+function toggleShots() {
+  shotsOn = !shotsOn;
+  $('shotBtn').textContent = shotsOn ? '⏸ To\'xtatish' : '▶ Ko\'rishni boshlash';
+  $('shotBtn').classList.toggle('pri', !shotsOn);
+  if (shotsOn) { buildShots(); shotLoop(); }
+  else { clearTimeout(shotTimer); }
+}
+
+function buildShots() {
+  if (!S) return;
+  const list = S.pcs.filter(inSel).filter(p => p.online);
+  const have = [...document.querySelectorAll('#shots .shot')].map(d => d.dataset.ip).join(',');
+  if (have === list.map(p => p.ip).join(',')) return;
+  $('shots').innerHTML = list.length ? list.map(p =>
+    '<div class="shot" data-ip="' + esc(p.ip) + '" onclick="openViewer(S.pcs.find(x => x.ip === this.dataset.ip))">' +
+    '<div class="img"><span>yuklanmoqda…</span></div>' +
+    '<div class="cap"><b>' + esc(p.name) + '</b><span class="muted">' + esc(p.ip) + '</span></div></div>'
+  ).join('') : '<span class="muted">Tanlangan xonada yoqiq kompyuter yo\'q.</span>';
+}
+
+async function shotLoop() {
+  if (!shotsOn) return;
+  buildShots();
+  const cards = [...document.querySelectorAll('#shots .shot')];
+  let i = 0;
+  async function worker() {
+    while (i < cards.length && shotsOn) {
+      const c = cards[i++], ip = c.dataset.ip;
+      try {
+        const b = await fetchShot(ip, 480, 50);
+        const box = c.querySelector('.img');
+        if (b) {
+          if (shotUrls[ip]) URL.revokeObjectURL(shotUrls[ip]);
+          shotUrls[ip] = URL.createObjectURL(b);
+          box.innerHTML = '<img src="' + shotUrls[ip] + '">';
+        } else if (!box.querySelector('img')) {
+          box.innerHTML = '<span>ekran olinmadi (qulf ekrani yoki Slave eski)</span>';
+        }
+      } catch (e) {}
+    }
+  }
+  // bir vaqtda 8 tadan
+  await Promise.all([worker(), worker(), worker(), worker(), worker(), worker(), worker(), worker()]);
+  if (shotsOn) shotTimer = setTimeout(shotLoop, document.hidden ? 8000 : speedMs());
+}
+
+function openViewer(p) {
+  if (!p) return;
+  viewPc = p;
+  $('vTitle').textContent = '📺 ' + p.name;
+  $('vInfo').textContent = ' · ' + p.ip + (p.host ? ' · ' + p.host : '');
+  $('vImg').removeAttribute('src');
+  $('viewer').classList.add('show');
+  viewLoop();
+}
+function closeViewer() { $('viewer').classList.remove('show'); viewPc = null; clearTimeout(viewTimer); }
+
+async function viewLoop() {
+  if (!viewPc) return;
+  const ip = viewPc.ip;
+  const t0 = Date.now();
+  try {
+    const b = await fetchShot(ip, 1600, 65);
+    if (viewPc && viewPc.ip === ip && b) {
+      const old = $('vImg').src; viewBlob = b;
+      $('vImg').src = URL.createObjectURL(b);
+      if (old && old.startsWith('blob:')) URL.revokeObjectURL(old);
+    } else if (!b) { $('vInfo').textContent = ' · ' + ip + ' · ekran olinmadi'; }
+  } catch (e) {}
+  if (viewPc) viewTimer = setTimeout(viewLoop, Math.max(150, 700 - (Date.now() - t0)));
+}
+
+async function vAct(action) {
+  if (!viewPc) return;
+  try { const r = await send(viewPc.ip, action); } catch (e) { toast('❌ Xato: ' + e.message, true); }
+}
+function vSave() {
+  if (!viewBlob || !viewPc) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(viewBlob);
+  a.download = 'ekran_' + viewPc.name.replace(/[^\w\-]+/g, '_') + '_' + new Date().toTimeString().slice(0, 8).replace(/:/g, '-') + '.jpg';
+  a.click();
+}
+async function sendMsg(target, who) {
+  const t = prompt('💬 Xabar — ' + who + ':');
+  if (!t || !t.trim()) return;
+  try {
+    const r = await post('/api/cmd', { target, action: 'message', program: t.trim().slice(0, 500) });
+    toast((r.ok ? '💬 ' : '⚠️ ') + r.text, !r.ok);
+  } catch (e) { toast('❌ Xato: ' + e.message, true); }
+}
+function vMsg() { if (viewPc) sendMsg(viewPc.ip, viewPc.name); }
+function pcMsg() { if (curPc) sendMsg(curPc.ip, curPc.name); }
+function msgAll() { sendMsg('all', RNAME[S ? S.room_sel : 0] + ' — hammaga'); }
+
 async function saveSites() {
   try { const r = await post('/api/sites', { text: $('sitesBox').value }); toast((r.ok ? '💾 ' : '⚠️ ') + r.text, !r.ok); $('sitesBox').blur(); refresh(); }
   catch (e) { toast('❌ Xato: ' + e.message, true); }
@@ -495,7 +649,7 @@ drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); sendFile
 window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('drop', e => e.preventDefault());
 
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closePc(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePc(); closeViewer(); } });
 
 refresh();
 setInterval(() => { if (!document.hidden && !$('pcModal').classList.contains('show')) refresh(); }, 5000);

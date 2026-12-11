@@ -253,6 +253,7 @@ fn computers_keyboard(
         InlineKeyboardButton::callback("🧹 Tozalash ›", "menu:clean"),
     ]);
     rows.push(vec![InlineKeyboardButton::callback("📤 Fayl yuborish", "menu:sendhelp")]);
+    rows.push(vec![InlineKeyboardButton::callback("💬 Hammaga xabar", "msg:all")]);
     rows.push(vec![InlineKeyboardButton::callback("📍 Xonani kompyuterlarda so'rash", "identify")]);
     rows.push(vec![
         InlineKeyboardButton::callback("🗑 Uninstall", "uninst:menu"),
@@ -403,6 +404,10 @@ fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
         vec![
             InlineKeyboardButton::callback("🚫 EXE blok", c("exe_block_on")),
             InlineKeyboardButton::callback("✅ EXE ochish", c("exe_block_off")),
+        ],
+        vec![
+            InlineKeyboardButton::callback("📸 Ekran", format!("shot:{}", ip)),
+            InlineKeyboardButton::callback("💬 Xabar", format!("msg:{}", ip)),
         ],
         vec![InlineKeyboardButton::callback("✏️ Nom berish", format!("ren:{}", ip))],
         vec![
@@ -772,6 +777,23 @@ async fn push_slave_update(bytes: Vec<u8>, slaves: &SlaveList, config: &Config) 
 }
 
 // =============================================
+// EKRAN RASMI (bot va panel uchun)
+// =============================================
+/// Kompyuter ekrani (JPEG). Master'ning o'zi — shu yerda olinadi, qolganlari — slave'dan.
+async fn get_screen(ip: &str, config: &Config, w: u32, q: u8) -> Option<Vec<u8>> {
+    if ip == config.self_ip {
+        return tokio::task::spawn_blocking(move || capture_screen_jpeg(w, q)).await.ok().flatten();
+    }
+    let r = reqwest::Client::new()
+        .get(format!("http://{}:{}/screen?w={}&q={}", ip, MASTER_PORT, w, q))
+        .header("X-Secret", &config.http_secret)
+        .timeout(std::time::Duration::from_secs(8))
+        .send().await.ok()?;
+    if !r.status().is_success() { return None; }
+    r.bytes().await.ok().map(|b| b.to_vec())
+}
+
+// =============================================
 // XONANI KOMPYUTERNING O'ZIDA SO'RASH
 // =============================================
 /// Tanlangan xonadagi har bir o'quvchi kompyuteri ekranida "qaysi xonada?" oynasi.
@@ -1060,6 +1082,30 @@ async fn handle_message(
                     }
                 }
             }
+            return Ok(());
+        }
+    }
+
+    // XABAR: "💬 Xabar matnini yozing" ga javob
+    if let (Some(reply), Some(t)) = (msg.reply_to_message(), msg.text()) {
+        if let Some(rt) = reply.text().filter(|rt| rt.starts_with("💬 Xabar matnini yozing")) {
+            let target = rt.lines().find_map(|l| l.strip_prefix("KIMGA: ")).unwrap_or("all").trim().to_string();
+            let text: String = t.trim().chars().take(500).collect();
+            let cmd = SlaveCommand { action: "message".into(), program: Some(text), value: None };
+            let res = if target == "all" {
+                // master'ning o'zida (o'qituvchi kompyuteri) chiqmaydi
+                let (ok, total) = broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
+                format!("💬 Xabar yuborildi — 🏫 {}: {} / {} ta kompyuter", rooms::label(rooms::selected()), ok, total)
+            } else {
+                let ok = reqwest::Client::new()
+                    .post(format!("http://{}:{}/command", target, MASTER_PORT))
+                    .header("X-Secret", &config.http_secret).json(&cmd)
+                    .timeout(std::time::Duration::from_secs(5)).send().await
+                    .map(|r| r.status().is_success()).unwrap_or(false);
+                let name = { let map = slaves.lock().unwrap(); pc_label(&map, &config.self_ip, &target) };
+                if ok { format!("💬 Xabar yuborildi: {}", name) } else { format!("⚠️ {} javob bermadi", name) }
+            };
+            let _ = bot.send_message(cid, res).await;
             return Ok(());
         }
     }
@@ -1609,6 +1655,42 @@ let progs = load_program_list();
     }
 
 
+    // EKRAN RASMI
+    if let Some(ip) = data.strip_prefix("shot:") {
+        let name = {
+            let map = slaves.lock().unwrap();
+            pc_label(&map, &config.self_ip, ip)
+        };
+        match get_screen(ip, &config, 1600, 70).await {
+            Some(jpg) => {
+                let _ = bot.send_photo(chat_id, InputFile::memory(jpg).file_name("ekran.jpg"))
+                    .caption(format!("📸 {} — {}", name, chrono::Local::now().format("%H:%M:%S")))
+                    .reply_markup(cmd_result_keyboard(ip)).await;
+            }
+            None => {
+                let _ = bot.send_message(chat_id, format!(
+                    "⚠️ {} — ekran olinmadi.\nKompyuter o'chiq, qulf ekranida yoki Slave eski (yangilang).", name))
+                    .reply_markup(cmd_result_keyboard(ip)).await;
+            }
+        }
+        return Ok(());
+    }
+
+    // XABAR: matnni so'raymiz (javob handle_message da)
+    if let Some(target) = data.strip_prefix("msg:") {
+        let who = if target == "all" {
+            format!("🏫 {} — hammaga", rooms::label(rooms::selected()))
+        } else {
+            let map = slaves.lock().unwrap();
+            pc_label(&map, &config.self_ip, target)
+        };
+        let _ = bot.send_message(chat_id, format!(
+            "💬 Xabar matnini yozing — {}\nKIMGA: {}\n\nShu xabarga javob qilib yozing. Matn o'quvchi ekranida oynada chiqadi.",
+            who, target))
+            .reply_markup(ReplyMarkup::ForceReply(ForceReply::new())).await;
+        return Ok(());
+    }
+
     // RUXSAT ETILGAN SAYTLAR: ro'yxatni so'raymiz (javob handle_message da)
     if data == "sites:edit" {
         let cur = rooms::sites();
@@ -1930,6 +2012,7 @@ async fn main() {
         }
         panel::init_panel_token();
         unfreeze_on_start();
+        restore_input_block();
         // Oddiy (admin bo'lmagan) hisobda: hosts, registry, firewall, blok ishlamaydi
         if !is_admin() {
             write_log("OGOHLANTIRISH: Master admin huquqisiz ishlayapti — bu Windows hisobi Administratorlar guruhida emas. Nazorat, imtihon va blok to'liq ishlamaydi.");
