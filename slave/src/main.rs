@@ -193,7 +193,7 @@ async fn main() {
     let target = install_dir().join("Slave.exe");
 
     if exe == target {
-        if is_another_instance("Slave.exe") {
+        if resolve_instances("Slave.exe") {
             write_log("Another Slave.exe already running. Exiting.");
             return;
         }

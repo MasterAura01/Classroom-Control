@@ -1855,7 +1855,7 @@ async fn main() {
     }
 
     if exe == target {
-        if is_another_instance("Master.exe") {
+        if resolve_instances("Master.exe") {
             write_log("Another Master.exe already running. Exiting.");
             return;
         }

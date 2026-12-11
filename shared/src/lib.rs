@@ -25,7 +25,7 @@ use windows::Win32::System::Threading::{
     GetCurrentThreadId,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
 use windows::Win32::System::StationsAndDesktops::{
     OpenInputDesktop, CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
 };
@@ -293,6 +293,79 @@ pub fn save_state(s: &PersistentState) {
 }
 /// Xuddi shu joydan (install_dir) ishlayotgan BOSHQA nusxa bormi?
 /// O'zimizni (PID) va boshqa papkadan ishlayotgan o'rnatuvchini hisobga olmaymiz.
+/// Bir nechta Windows hisobi bir vaqtda ochiq bo'lsa ("Сменить пользователя"):
+/// har bir hisob — alohida sessiya. Dastur bitta nusxada ishlaydi va u
+/// EKRAN OLDIDAGI (faol) sessiyada bo'lishi kerak — aks holda klaviatura bloki,
+/// imtihon nazorati, "qaysi xonada?" oynasi orqa fondagi hisobga ta'sir qiladi.
+///
+/// Qoida:
+///   - boshqa nusxa orqa fondagi sessiyada, biz faol sessiyada — uni yopamiz, o'rnini olamiz;
+///   - boshqa nusxa faol sessiyada (biz orqa fonda) — biz chiqamiz;
+///   - ikkalasi bir sessiyada — eskisi qoladi, yangisi chiqadi.
+/// Qaytaradi: true — biz chiqishimiz kerak.
+pub fn resolve_instances(exe_name: &str) -> bool {
+    let me_pid = sysinfo::get_current_pid().ok();
+    let my_path = std::env::current_exe().ok()
+        .map(|p| p.to_string_lossy().to_lowercase());
+    let target = exe_name.to_lowercase();
+    let active = unsafe { WTSGetActiveConsoleSessionId() };
+    let mut sys = System::new();
+    sys.refresh_processes();
+
+    let my_sess = me_pid.and_then(|p| session_of(usize::from(p) as u32));
+    let my_key = (
+        me_pid.and_then(|p| sys.process(p)).map(|p| p.start_time()).unwrap_or(u64::MAX),
+        me_pid.map(usize::from).unwrap_or(usize::MAX),
+    );
+
+    let mut to_kill: Vec<sysinfo::Pid> = Vec::new();
+    for (pid, p) in sys.processes() {
+        if Some(*pid) == me_pid { continue; }
+        if p.name().to_lowercase() != target { continue; }
+        // Boshqaruv oynasini ochuvchi yordamchi jarayonlar (--panel) hisobga olinmaydi
+        if p.cmd().iter().any(|a| a.starts_with("--panel")) { continue; }
+        let same_exe = match (&my_path, p.exe()) {
+            (Some(mp), Some(pe)) => pe.to_string_lossy().to_lowercase() == *mp,
+            _ => true,
+        };
+        if !same_exe { continue; }
+
+        let sess = session_of(usize::from(*pid) as u32);
+        if sess == my_sess {
+            // bir sessiyada ikkita — eskisi qoladi
+            if (p.start_time(), usize::from(*pid)) < my_key {
+                write_log(&format!("{}: shu sessiyada allaqachon ishlayapti — chiqaman", exe_name));
+                return true;
+            }
+            continue; // u yangiroq — o'zi chiqadi
+        }
+        if my_sess == Some(active) {
+            to_kill.push(*pid);
+        } else {
+            write_log(&format!("{}: ekrandagi sessiyada boshqa nusxa bor — chiqaman", exe_name));
+            return true;
+        }
+    }
+
+    if !to_kill.is_empty() {
+        for pid in &to_kill {
+            if let Some(p) = sys.process(*pid) {
+                let _ = p.kill();
+                write_log(&format!("{}: orqa fondagi sessiyadagi nusxa (PID {}) yopildi — endi ekrandagi hisobda ishlayman",
+                    exe_name, pid));
+            }
+        }
+        // Eski nusxa to'liq yopilib, port (8080) bo'shashini kutamiz
+        for _ in 0..30 {
+            sys.refresh_processes();
+            if to_kill.iter().all(|p| sys.process(*p).is_none()) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    false
+}
+
 pub fn is_another_instance(exe_name: &str) -> bool {
     let me = sysinfo::get_current_pid().ok();
     let my_path = std::env::current_exe().ok()
@@ -317,13 +390,21 @@ pub fn is_another_instance(exe_name: &str) -> bool {
 /// Shuningdek: batareyada ham ishlaydi, 72 soatlik cheklov yo'q, ikkinchi nusxa ochilmaydi.
 pub fn install_task(task_name: &str, target: &std::path::Path) {
     // S-1-5-32-545 = "Users" guruhi (barcha hisoblar unga kiradi; nomi tilga bog'liq emas)
+    // Ishga tushish: (1) hisobga kirganda; (2) hisobga QAYTILGANDA ("Сменить пользователя"
+    // bilan qaytish — ConsoleConnect). Nusxalarni dasturning o'zi tartibga soladi
+    // (resolve_instances), shuning uchun vazifa parallel nusxaga ruxsat beradi.
     let script = format!(
         "$a = New-ScheduledTaskAction -Execute '{exe}'; \
-         $t = New-ScheduledTaskTrigger -AtLogOn; \
+         $t1 = New-ScheduledTaskTrigger -AtLogOn; \
+         try {{ \
+           $c = Get-CimClass -Namespace ROOT\\Microsoft\\Windows\\TaskScheduler -ClassName MSFT_TaskSessionStateChangeTrigger; \
+           $t2 = New-CimInstance -CimClass $c -ClientOnly -Property @{{ StateChange = 1; Enabled = $true }}; \
+           $tr = @($t1, $t2) \
+         }} catch {{ $tr = @($t1) }}; \
          $p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest; \
          $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
-              -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew; \
-         Register-ScheduledTask -TaskName '{name}' -Action $a -Trigger $t -Principal $p -Settings $s \
+              -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel; \
+         Register-ScheduledTask -TaskName '{name}' -Action $a -Trigger $tr -Principal $p -Settings $s \
               -Force -ErrorAction Stop | Out-Null",
         exe = target.display(), name = task_name);
     match std::process::Command::new("powershell")
@@ -331,7 +412,7 @@ pub fn install_task(task_name: &str, target: &std::path::Path) {
         .creation_flags(CREATE_NO_WINDOW).output()
     {
         Ok(o) if o.status.success() =>
-            write_log(&format!("Vazifa yaratildi: {} (barcha hisoblar, batareyada ham, vaqt cheklovsiz)", task_name)),
+            write_log(&format!("Vazifa yaratildi: {} (barcha hisoblar, hisobga qaytilganda ham, batareyada ham, vaqt cheklovsiz)", task_name)),
         Ok(o) => write_log(&format!("XATO: vazifa yaratilmadi ({}): {}", task_name,
             String::from_utf8_lossy(&o.stderr).trim())),
         Err(e) => write_log(&format!("XATO: powershell: {}", e)),
