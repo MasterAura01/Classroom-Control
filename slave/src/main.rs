@@ -71,6 +71,7 @@ async fn register_loop(
                 "mac": mac,
                 "hostname": hostname,
                 "blocked": input_block_active(),
+                "ver": my_hash(),
             }))
             .send().await;
 
@@ -182,6 +183,18 @@ async fn register_loop(
 
         sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Shu Slave.exe ning SHA-256 xeshi (master yangi versiya kerakmi — shundan biladi)
+fn my_hash() -> &'static str {
+    static H: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    H.get_or_init(|| {
+        std::env::current_exe().ok().and_then(|p| fs::read(p).ok()).map(|b| {
+            let mut h = Sha256::new();
+            h.update(&b);
+            hex::encode(h.finalize())
+        }).unwrap_or_default()
+    })
 }
 
 async fn self_update(data: Vec<u8>, expected_hash: Option<String>) -> Result<(), String> {

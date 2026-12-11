@@ -310,8 +310,12 @@ pub fn routes(st: Arc<AppState>)
             let (ok, total, hash) = push_slave_update(body.to_vec(), &st.slaves, &st.config).await;
             Ok(warp::reply::json(&serde_json::json!({
                 "ok": ok == total,
-                "text": format!("Slave yangilandi: {} / {} kompyuter (hash {}…). Javob bermaganlar — yoqilmagan kompyuterlar.",
-                    ok, total, &hash[..12])
+                "text": if ok == total {
+                    format!("Slave yangilandi: {} / {} kompyuter (hash {}…)", ok, total, &hash[..12])
+                } else {
+                    format!("Slave yangilandi: {} / {} kompyuter (hash {}…).\n⏳ Qolgan {} tasi — yonib, masterga ulanganda o'zi yangilanadi.",
+                        ok, total, &hash[..12], total - ok)
+                }
             })))
         });
 

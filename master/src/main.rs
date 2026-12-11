@@ -16,6 +16,7 @@ use shared::*;
 mod panel;
 mod rooms;
 mod events;
+mod pending;
 
 // =============================================
 // CONFIG
@@ -645,6 +646,7 @@ async fn start_http(
                 let host = b["hostname"].as_str().unwrap_or("").to_string();
                 pc_info().lock().unwrap().insert(ip.to_string(), (mac.clone(), host));
                 events::seen(ip, b["blocked"].as_bool());
+                pending::check(ip, b["ver"].as_str(), &sec);
                 if !mac.is_empty() {
                     let old_ip = {
                         let mut m = macs.lock().unwrap();
@@ -811,6 +813,8 @@ async fn push_slave_update(bytes: Vec<u8>, slaves: &SlaveList, config: &Config) 
     let cl = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120)).build().unwrap();
     let body = warp::hyper::body::Bytes::from(bytes);
+    // O'chiq kompyuterlar yonganda o'zi oladi
+    pending::set(&body, &hash, &ips);
     let mut set = tokio::task::JoinSet::new();
     for ip in ips {
         let (cl, sec, h, b) = (cl.clone(), config.http_secret.clone(), hash.clone(), body.clone());
@@ -1135,35 +1139,16 @@ async fn handle_message(
                                 _ => actual_hash,
                             };
 
-                            let ips: Vec<String> = slaves.lock().unwrap().keys()
-                                .filter(|ip| **ip != config.self_ip).cloned().collect();
+                            let n = slaves.lock().unwrap().keys()
+                                .filter(|ip| **ip != config.self_ip).count();
                             let _ = bot.send_message(cid,
-                                format!("📤 {} qulga yuborilmoqda...\n🔐 Hash: {}", ips.len(), &hash_to_use[..16])).await;
-
-                            // Hammasiga bir vaqtda (o'chiq kompyuter qolganlarini kutdirmasin)
-                            let cl = reqwest::Client::builder()
-                                .timeout(std::time::Duration::from_secs(120)).build().unwrap();
-                            let body = warp::hyper::body::Bytes::from(bytes);
-                            let mut set = tokio::task::JoinSet::new();
-                            for ip in ips.clone() {
-                                let (cl, sec, h, b) = (cl.clone(), config.http_secret.clone(),
-                                    hash_to_use.clone(), body.clone());
-                                set.spawn(async move {
-                                    cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
-                                        .header("X-Secret", &sec)
-                                        .header("X-Hash", &h)
-                                        .body(b).send().await
-                                        .map(|r| r.status().is_success()).unwrap_or(false)
-                                });
+                                format!("📤 {} ta kompyuterga yuborilmoqda...\n🔐 Hash: {}", n, &hash_to_use[..16])).await;
+                            let (ok, total, _) = push_slave_update(bytes, slaves, config).await;
+                            let mut t = format!("✅ {} / {} ta kompyuter yangilandi", ok, total);
+                            if ok < total {
+                                t.push_str(&format!("\n⏳ Qolgan {} tasi — yonib, masterga ulanganda o'zi yangilanadi.", total - ok));
                             }
-                            let mut ok = 0;
-                            while let Some(r) = set.join_next().await {
-                                if let Ok(true) = r { ok += 1; }
-                            }
-
-                            // ✅ TUZATILDI: natija + inline tugmalar
-                            let _ = bot.send_message(cid,
-                                format!("✅ {} / {} qulga yuborildi", ok, ips.len()))
+                            let _ = bot.send_message(cid, t)
                                 .reply_markup(upload_result_keyboard()).await;
                         }
                         let _ = tokio::fs::remove_file(&temp).await;
@@ -2298,6 +2283,7 @@ async fn main() {
         rooms::init(&config.self_ip, initial_state.exam, initial_state.monitor);
         rooms::apply_mode_on_master();
         events::init();
+        pending::init();
         {
             let mip = config.self_ip.clone();
             tokio::spawn(async move {

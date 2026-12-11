@@ -147,6 +147,6 @@ pub fn time_str(t: u64) -> String {
 pub fn icon(kind: &str) -> &'static str {
     match kind {
         "taqiq" => "🎮", "blok" => "🚫", "niqob" => "🎭", "imtihon" => "🎓",
-        "dars" => "▶️", "qulf" => "🔒", _ => "ℹ️",
+        "dars" => "▶️", "qulf" => "🔒", "yangilash" => "📥", _ => "ℹ️",
     }
 }
