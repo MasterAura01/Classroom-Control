@@ -117,6 +117,15 @@ pub fn seen(ip: &str, blocked: Option<bool>) {
     m.insert(ip.to_string(), (now(), blocked.unwrap_or(prev)));
 }
 
+/// Bajarilgan buyruq klaviatura blokiga tegishli bo'lsa — holatni yangilash
+pub fn note_block(ip: &str, action: &str) {
+    match action {
+        "block_input_on" => set_blocked(ip, true),
+        "block_input_off" => set_blocked(ip, false),
+        _ => {}
+    }
+}
+
 pub fn set_blocked(ip: &str, b: bool) {
     let mut m = seen_map().lock().unwrap();
     let t = m.get(ip).map(|x| x.0).unwrap_or(0);

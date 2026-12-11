@@ -524,7 +524,7 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
         // Dastur ruxsatlari va "barcha Slave'larni o'chirish" — umumiy (xonadan qat'i nazar);
         // qolgan buyruqlar — tanlangan xonaga
         let global = matches!(action.as_str(), "allow" | "deny" | "allowall" | "denyall" | "uninstall");
-        let (ok_n, total) = broadcast_to(&cmd, &st.slaves, &c.http_secret, Some(&c.self_ip), !global).await;
+        let (ok_n, total) = broadcast_to(&cmd, &st.slaves, !global).await;
         // O'qituvchi shu kompyuterda o'tiribdi: blok/o'chirish/tozalash bu yerga qo'llanmaydi
         // (kerak bo'lsa — ro'yxatdan shu kompyuterni alohida tanlang).
         // Master tanlangan xonada bo'lmasa — unga umuman qo'llanmaydi.
@@ -532,7 +532,7 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
             "block_input_on" | "shutdown" | "restart" | "full_reset_now" | "uninstall" | "message")
             || (!global && !rooms::master_selected());
         if !skip_self {
-            apply_on_master(&cmd, &st.wl, &st.en, &st.exam, &st.vol, &st.sleep, c.self_apply_destructive);
+            apply_on_master(&cmd, st);
         }
         let mut text = format!("{}: {} / {} ta o'quvchi kompyuteriga yetib bordi",
             if global { "Hammasi" } else { rooms::label(rooms::selected()) }, ok_n, total);
@@ -544,21 +544,7 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
         }
         serde_json::json!({"ok": ok_n == total, "text": text})
     } else {
-        let ok = if target == c.self_ip {
-            apply_on_master(&cmd, &st.wl, &st.en, &st.exam, &st.vol, &st.sleep, true);
-            true
-        } else {
-            reqwest::Client::new()
-                .post(format!("http://{}:{}/command", target, MASTER_PORT))
-                .header("X-Secret", &c.http_secret)
-                .json(&cmd)
-                .timeout(std::time::Duration::from_secs(5))
-                .ssend().await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false)
-        };
-        if ok && action == "block_input_on" { events::set_blocked(&target, true); }
-        if ok && action == "block_input_off" { events::set_blocked(&target, false); }
+        let ok = cmd_one(st, &target, &cmd).await;
         serde_json::json!({"ok": ok, "text": if ok { "Bajarildi" } else { "Kompyuter javob bermadi" }})
     }
 }
@@ -574,41 +560,7 @@ async fn api_file(st: &AppState, target: &str, name: String,
     };
     write_log(&format!("PANEL: fayl {} ({} bayt) -> {} ta", name, bytes.len(), ips.len()));
 
-    let name_hex = name_to_hex(&name);
-    let cl = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120)).build().unwrap();
-    let mut set = tokio::task::JoinSet::new();
-    for ip in ips {
-        let b = bytes.clone();
-        if ip == c.self_ip {
-            let n = name.clone();
-            set.spawn(async move {
-                let ok = tokio::task::spawn_blocking(move || save_to_desktop(&n, &b).is_ok())
-                    .await.unwrap_or(false);
-                (ip, ok)
-            });
-            continue;
-        }
-        let (cl, sec, nh) = (cl.clone(), c.http_secret.clone(), name_hex.clone());
-        set.spawn(async move {
-            let ok = cl.post(format!("http://{}:{}/file", ip, MASTER_PORT))
-                .header("X-Secret", &sec)
-                .header("X-Name", &nh)
-                .body(b)
-                .ssend().await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            (ip, ok)
-        });
-    }
-    let (mut ok_n, mut failed) = (0usize, Vec::<String>::new());
-    while let Some(res) = set.join_next().await {
-        match res {
-            Ok((_, true)) => ok_n += 1,
-            Ok((ip, false)) => failed.push(ip),
-            Err(_) => {}
-        }
-    }
+    let (ok_n, failed) = push_file(ips, &name, bytes).await;
     let map = st.slaves.lock().unwrap().clone();
     let failed_names: Vec<String> = failed.iter().map(|ip| pc_label(&map, &c.self_ip, ip)).collect();
     let mut text = format!("«{}» — ish stoliga tushdi: {} ta", name, ok_n);
@@ -619,37 +571,9 @@ async fn api_file(st: &AppState, target: &str, name: String,
 }
 
 async fn api_scan(st: &AppState) -> serde_json::Value {
-    let c = &st.config;
-    let mut all: std::collections::BTreeSet<String> =
-        tokio::task::spawn_blocking(refresh_program_list).await
-            .unwrap_or_default().into_iter().collect();
-    let ips: Vec<String> = st.slaves.lock().unwrap().keys().cloned().collect();
-    let cl = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(40)).build().unwrap();
-    let mut set = tokio::task::JoinSet::new();
-    for ip in ips {
-        if ip == c.self_ip { continue; }
-        let (cl, sec) = (cl.clone(), c.http_secret.clone());
-        set.spawn(async move {
-            match cl.get(format!("http://{}:{}/programs", ip, MASTER_PORT))
-                .header("X-Secret", &sec).ssend().await {
-                Ok(r) if r.status().is_success() => r.json::<Vec<String>>().await.ok(),
-                _ => None,
-            }
-        });
-    }
-    let (mut ok, mut fail) = (0usize, 0usize);
-    while let Some(res) = set.join_next().await {
-        match res {
-            Ok(Some(list)) => { ok += 1; all.extend(list); }
-            _ => fail += 1,
-        }
-    }
-    let list: Vec<String> = all.into_iter().collect();
-    save_auto_programs(&list);
-    let n = load_program_list().len();
+    let (ok, fail) = scan_programs(&st.slaves).await;
     serde_json::json!({"ok": true,
-        "text": format!("Dasturlar: {} ta. Javob berdi: {}, javob bermadi: {}", n, ok + 1, fail)})
+        "text": format!("Dasturlar: {} ta. Javob berdi: {}, javob bermadi: {}", load_program_list().len(), ok, fail)})
 }
 
 // ---------------------------------------------

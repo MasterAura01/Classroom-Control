@@ -133,8 +133,6 @@ fn pinned() -> &'static Mutex<Option<VerifyingKey>> {
         fs::read_to_string(pinned_path()).ok().and_then(|s| parse_pub(&s))))
 }
 
-pub fn is_pinned() -> bool { pinned().lock().unwrap().is_some() }
-
 /// Slave qo'lda qayta o'rnatilganda: eski kalitni unutish
 pub fn forget_pinned() {
     let _ = fs::remove_file(pinned_path());

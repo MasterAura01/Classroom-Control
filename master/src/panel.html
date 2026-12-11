@@ -119,8 +119,6 @@
   .feed .ic.taqiq, .feed .ic.blok { background: rgba(229,72,77,.12); } .feed .ic.niqob { background: rgba(124,58,237,.12); }
   .feed .ic.dars { background: rgba(22,163,74,.12); } .feed .ic.imtihon { background: rgba(245,158,11,.14); }
   .feed .t { font-size: 12.5px; min-width: 0; } .feed .tm { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
-  .quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .quick button { padding: 10px 6px; border-radius: 10px; }
 
   .toggle { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; gap: 10px; }
   .toggle b { display: block; } .toggle small { color: var(--muted); }
@@ -182,8 +180,7 @@
   <div class="logo"><i>🏫</i><b>Classroom Control<small>Informatika xonalari</small></b></div>
   <nav id="nav">
     <div class="sec">Boshqaruv</div>
-    <a data-p="home" class="on">🏠 Asosiy</a>
-    <a data-p="pcs">🖥 Kompyuterlar <span class="n" id="nPcs">0</span></a>
+    <a data-p="home" class="on">🏠 Asosiy <span class="n" id="nPcs">0</span></a>
     <a data-p="screens">📺 Ekranlar</a>
     <a data-p="protect">🛡 Himoya <span class="n r" id="nEv" style="display:none">0</span></a>
     <div class="sec">Sozlash</div>
@@ -223,12 +220,12 @@
           <button class="sc s3" onclick="scenario('end')"><i>⏹</i><div><b>Darsni tugatish</b><small>Hammasi o'chadi · klaviatura ochiladi</small></div></button>
         </div>
         <div class="card">
-          <h2>🖥 Kompyuterlar
-            <div class="seg" id="viewSeg"><button data-v="scr" class="on">▦ Ekran</button><button data-v="list">☰ Ro'yxat</button></div>
+          <h2>🖥 Kompyuterlar <span class="hint">☐ — belgilash · ❓ — xonasi yo'q</span>
             <span class="sp"></span>
+            <button onclick="identify()">📍 Xonani so'rash</button>
             <button onclick="selectAll()">☑ Hammasini belgilash</button>
           </h2>
-          <div class="grid" id="homeGrid"></div>
+          <div class="grid listv" id="homeGrid"></div>
           <div class="selbar" id="selbar">
             <b id="selN">☑ 0 ta tanlandi</b><span class="grow"></span>
             <button onclick="selAct('block_input_on')">🔒 Bloklash</button>
@@ -244,26 +241,7 @@
       </div>
       <div class="side">
         <div class="card feed"><h2>🔔 So'nggi hodisalar <span class="sp"></span><a class="muted" style="cursor:pointer;font-weight:400;font-size:12px" onclick="go('protect')">hammasi ›</a></h2><div id="feed"></div></div>
-        <div class="card"><h2>⚡ Tezkor</h2>
-          <div class="quick">
-            <button onclick="msgAll()">💬 Hammaga xabar</button>
-            <button onclick="toAll('mute')">🔇 Ovozsiz</button>
-            <button onclick="toAll('block_input_on', 'Klaviatura va sichqoncha bloklansinmi?\n(Bu kompyuter bloklanmaydi)')">🔒 Bloklash</button>
-            <button onclick="toAll('block_input_off')">🔓 Ochish</button>
-            <button onclick="go('files')">📤 Fayl yuborish</button>
-            <button onclick="identify()">📍 Xonani so'rash</button>
-          </div>
-        </div>
       </div>
-    </div>
-  </section>
-
-  <!-- ===== KOMPYUTERLAR ===== -->
-  <section class="page" id="p-pcs">
-    <div class="card">
-      <h2>🖥 Kompyuterlar <span class="hint">bosing — boshqarish · ❓ — xonasi belgilanmagan</span><span class="sp"></span>
-        <button onclick="identify()">📍 Xonani kompyuterlarda so'rash</button></h2>
-      <div class="grid listv" id="pcsGrid"></div>
     </div>
   </section>
 
@@ -348,6 +326,10 @@
     <div class="two">
       <div class="card">
         <h2>📢 Hammaga <span class="hint" id="allHint"></span></h2>
+        <div class="row"><span class="lbl">💬 Xabar</span><button onclick="msgAll()">💬 Hammaga xabar yozish</button></div>
+        <div class="row"><span class="lbl">⌨️ Klaviatura</span>
+          <button onclick="toAll('block_input_on', 'Klaviatura va sichqoncha bloklansinmi?\n(Bu kompyuter bloklanmaydi)')">🔒 Bloklash</button>
+          <button onclick="toAll('block_input_off')">🔓 Ochish</button></div>
         <div class="row"><span class="lbl">🔊 Ovoz</span>
           <button onclick="toAll('mute')">🔇</button><button onclick="toAll('unmute')">🔊</button>
           <button onclick="toAll('volume',null,25)">25%</button><button onclick="toAll('volume',null,50)">50%</button>
@@ -469,10 +451,10 @@ try { SESSION = sessionStorage.getItem('cc_s') || ''; } catch (e) {}
 function hdr() { return { 'X-Panel-Token': TOKEN, 'X-Session': SESSION }; }
 function setSession(s) { SESSION = s || ''; try { sessionStorage.setItem('cc_s', SESSION); } catch (e) {} }
 
-let S = null, curPc = null, page = 'home', view = 'scr', fileToSel = false;
+let S = null, curPc = null, page = 'home', fileToSel = false;
 const sel = new Set();
 const RNAME = ['Hammasi', '1-xona', '2-xona'];
-const TITLES = { home: 'Asosiy', pcs: 'Kompyuterlar', screens: 'Ekranlar', protect: 'Himoya', programs: 'Dasturlar', files: 'Fayllar', settings: 'Sozlamalar' };
+const TITLES = { home: 'Asosiy', screens: 'Ekranlar', protect: 'Himoya', programs: 'Dasturlar', files: 'Fayllar', settings: 'Sozlamalar' };
 
 function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -626,7 +608,6 @@ function go(p) {
 }
 document.querySelectorAll('#nav a').forEach(a => a.onclick = () => go(a.dataset.p));
 document.querySelectorAll('#roomTabs button').forEach(b => b.onclick = () => selRoom(+b.dataset.r));
-document.querySelectorAll('#viewSeg button').forEach(b => b.onclick = () => { view = b.dataset.v; ls('cc_view', view); render(); kickShots(); });
 $('q').oninput = () => render();
 
 // ---------- mavzu ----------
@@ -673,10 +654,7 @@ function render() {
   $('nEv').style.display = warnN ? '' : 'none'; $('nEv').textContent = warnN;
 
   const list = S.pcs.filter(p => inSel(p) && matchQ(p));
-  $('homeGrid').classList.toggle('listv', view !== 'scr');
-  document.querySelectorAll('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
-  drawGrid($('homeGrid'), list, view === 'scr', true);
-  drawGrid($('pcsGrid'), list, false, false);
+  drawGrid($('homeGrid'), list, false, true);
   drawGrid($('scrGrid'), list.filter(p => !p.master && p.online), true, false);
   updSel();
 
@@ -929,7 +907,7 @@ function restoreShots(el) {
   });
 }
 function shotBoxes() {
-  const g = page === 'screens' ? $('scrGrid') : (page === 'home' && view === 'scr' ? $('homeGrid') : null);
+  const g = page === 'screens' ? $('scrGrid') : null;
   if (!g || !S) return [];
   return [...g.querySelectorAll('[data-shot]')].filter(b => { const p = S.pcs.find(x => x.ip === b.dataset.shot); return p && p.online && !p.master; });
 }
@@ -938,7 +916,7 @@ async function shotLoop() {
   const boxes = shotBoxes();
   if (!boxes.length || document.hidden || loginShown()) { shotTimer = setTimeout(shotLoop, 2000); return; }
   shotBusy = true;
-  const w = page === 'screens' ? 640 : 400;
+  const w = 640;
   let i = 0;
   async function worker() {
     while (i < boxes.length) {
@@ -958,7 +936,7 @@ async function shotLoop() {
   }
   await Promise.all(Array.from({ length: 8 }, worker));
   shotBusy = false;
-  shotTimer = setTimeout(shotLoop, page === 'screens' ? speedMs() : Math.max(3000, speedMs()));
+  shotTimer = setTimeout(shotLoop, speedMs());
 }
 
 let viewPc = null, viewTimer = null, viewBlob = null;
@@ -999,7 +977,6 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePc();
 // ---------- boshlash ----------
 setTheme(ls('cc_theme') === 'dark');
 { const v = ls('cc_speed'); if (v) $('shotSpeed').value = v; }
-view = ls('cc_view') || 'scr';
 page = ls('cc_page') || 'home';
 checkAuth().then(ok => { if (ok) refresh().then(() => go(page)); });
 setInterval(() => {

@@ -434,12 +434,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dotenvy"
-version = "0.15.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
-
-[[package]]
 name = "dptree"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1326,7 +1320,6 @@ name = "master"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "dotenvy",
  "hex",
  "local-ip-address",
  "reqwest",
@@ -2158,7 +2151,6 @@ name = "slave"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "dotenvy",
  "hex",
  "local-ip-address",
  "reqwest",

@@ -175,21 +175,6 @@ pub fn pc_name() -> String {
 // =============================================
 // EXE CACHE (find_exe tezligi uchun)
 // =============================================
-static EXE_CACHE: OnceLock<Mutex<std::collections::HashMap<String, Option<String>>>> = OnceLock::new();
-
-fn exe_cache() -> &'static Mutex<std::collections::HashMap<String, Option<String>>> {
-    EXE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-}
-
-pub fn find_exe_cached(names: &[&str]) -> Option<String> {
-    let key = names.join("|");
-    if let Some(cached) = exe_cache().lock().unwrap().get(&key) {
-        return cached.clone();
-    }
-    let result = find_exe(names);
-    exe_cache().lock().unwrap().insert(key, result.clone());
-    result
-}
 
 pub fn find_exe(names: &[&str]) -> Option<String> {
     for name in names {
@@ -363,25 +348,6 @@ pub fn resolve_instances(exe_name: &str) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
     false
-}
-
-pub fn is_another_instance(exe_name: &str) -> bool {
-    let me = sysinfo::get_current_pid().ok();
-    let my_path = std::env::current_exe().ok()
-        .map(|p| p.to_string_lossy().to_lowercase());
-    let target = exe_name.to_lowercase();
-    let mut sys = System::new();
-    sys.refresh_processes();
-    sys.processes().iter().any(|(pid, p)| {
-        if Some(*pid) == me { return false; }
-        if p.name().to_lowercase() != target { return false; }
-        // Boshqaruv oynasini ochuvchi yordamchi jarayonlar (--panel) hisobga olinmaydi
-        if p.cmd().iter().any(|a| a.starts_with("--panel")) { return false; }
-        match (&my_path, p.exe()) {
-            (Some(mp), Some(pe)) => pe.to_string_lossy().to_lowercase() == *mp,
-            _ => true, // yo'lni o'qib bo'lmadi — ehtiyot uchun "bor" deymiz
-        }
-    })
 }
 
 /// Avtoishga tushirish vazifasi: Windows'ga KIM kirsa ham (o'qituvchi yoki o'quvchi hisobi)
@@ -1167,18 +1133,6 @@ fn make_shortcut(target: &str, lnk_path: &str, description: &str) {
         .creation_flags(CREATE_NO_WINDOW).output();
 }
 
-#[allow(dead_code)]
-fn make_shell_shortcut(shell_cmd: &str, lnk_path: &str, description: &str) {
-    // Shell:: shortcutlar uchun (My Computer, Recycle Bin)
-    let script = format!(
-        r#"$ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut('{}'); $s.TargetPath='{}'; $s.Description='{}'; $s.Save()"#,
-        lnk_path, shell_cmd, description
-    );
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW).output();
-}
-
 fn reset_desktop_shortcuts() {
     // Yorliqlar faqat UMUMIY ish stoliga — barcha hisoblarda bir xil ko'rinadi.
     // (Har bir foydalanuvchining Desktop'i tozalashda bo'shatiladi, takror yorliq bo'lmasin.)
@@ -1285,75 +1239,6 @@ fn reset_windows_settings() {
     if let Err(e) = set_volume(50) { write_log(&format!("RESET: ovoz xato: {}", e)); }
 
     write_log("RESET: Windows sozlamalar tiklandi");
-}
-
-pub fn perform_clean_state() {
-    write_log("CLEAN STATE: Boshlanmoqda...");
-    _do_clean_state();
-    write_log("CLEAN STATE: Yakunlandi!");
-}
-
-fn _do_clean_state() {
-    if let Ok(win_temp) = fs::read_dir("C:\\Windows\\Temp") {
-        for entry in win_temp.flatten() {
-            let p = entry.path();
-            if p.is_dir() { let _ = fs::remove_dir_all(&p); }
-            else { let _ = fs::remove_file(&p); }
-        }
-    }
-    let skip_users = ["public", "default", "default user", "all users"];
-    let target_folders = ["Desktop", "Downloads", "Documents", "AppData\\Local\\Temp"];
-    if let Ok(users) = fs::read_dir("C:\\Users") {
-        for user_entry in users.flatten() {
-            let uname = user_entry.file_name().to_string_lossy().to_lowercase();
-            if skip_users.contains(&uname.as_str()) { continue; }
-            let user_path = user_entry.path();
-            for sub in &target_folders {
-                let dir = user_path.join(sub);
-                if let Ok(items) = fs::read_dir(&dir) {
-                    for item in items.flatten() {
-                        let p = item.path();
-                        let fname = item.file_name().to_string_lossy().to_lowercase();
-                        if fname == "desktop.ini" || fname.ends_with(".lnk") { continue; }
-                        if p.is_dir() { let _ = fs::remove_dir_all(&p); }
-                        else { let _ = fs::remove_file(&p); }
-                    }
-                }
-            }
-        }
-    }
-    clear_browser_history_silent();
-    unblock_ai_sites();
-}
-
-fn clear_browser_history_silent() {
-    let mut dirs = Vec::new();
-    if let Ok(e) = fs::read_dir("C:\\Users") {
-        for entry in e.flatten() {
-            let n = entry.file_name().to_string_lossy().to_lowercase();
-            if !["public","default","default user","all users"].contains(&n.as_str()) {
-                dirs.push(entry.path());
-            }
-        }
-    }
-    let files = [
-        "AppData\\Local\\Google\\Chrome\\User Data\\Default\\History",
-        "AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\History",
-        "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\History",
-        "AppData\\Local\\Vivaldi\\User Data\\Default\\History",
-    ];
-    for d in &dirs {
-        for f in files {
-            let p = d.join(f);
-            if p.exists() { let _ = fs::remove_file(&p); }
-        }
-        let ff = d.join("AppData\\Roaming\\Mozilla\\Firefox\\Profiles");
-        if let Ok(e) = fs::read_dir(&ff) {
-            for entry in e.flatten() {
-                let _ = fs::remove_file(entry.path().join("places.sqlite"));
-            }
-        }
-    }
 }
 
 // =============================================
@@ -1762,55 +1647,6 @@ pub async fn exam_monitor(enabled: Arc<Mutex<bool>>) {
             }
         }
     }
-}
-
-// =============================================
-// BRAUZER TARIXI (ogohlantirish bilan)
-// =============================================
-pub fn clear_browser_history() {
-    let _ = std::process::Command::new("msg")
-        .args(["*", "Diqqat! Brauzer 5 soniyada yopiladi. Saqlang!"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-    
-    std::thread::sleep(std::time::Duration::from_secs(5));
-    
-    for b in ["chrome.exe","msedge.exe","firefox.exe","opera.exe","brave.exe","vivaldi.exe"] {
-        let _ = std::process::Command::new("taskkill").args(["/F","/IM",b])
-            .creation_flags(CREATE_NO_WINDOW).output();
-    }
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    
-    let mut dirs = Vec::new();
-    if let Ok(e) = fs::read_dir("C:\\Users") {
-        for entry in e.flatten() {
-            let n = entry.file_name().to_string_lossy().to_lowercase();
-            if !["public","default","default user","all users"].contains(&n.as_str()) {
-                dirs.push(entry.path());
-            }
-        }
-    }
-    
-    let files = [
-        "AppData\\Local\\Google\\Chrome\\User Data\\Default\\History",
-        "AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\History",
-        "AppData\\Local\\BraveSoftware\\Brave-Browser\\User Data\\Default\\History",
-        "AppData\\Local\\Vivaldi\\User Data\\Default\\History",
-    ];
-    
-    let mut n = 0;
-    for d in &dirs {
-        for f in files {
-            let p = d.join(f);
-            if p.exists() && fs::remove_file(&p).is_ok() { n += 1; }
-        }
-        let ff = d.join("AppData\\Roaming\\Mozilla\\Firefox\\Profiles");
-        if let Ok(e) = fs::read_dir(&ff) {
-            for entry in e.flatten() {
-                let _ = fs::remove_file(entry.path().join("places.sqlite"));
-            }
-        }
-    }
-    write_log(&format!("Cleared {} history files", n));
 }
 
 // =============================================
