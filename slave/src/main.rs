@@ -64,9 +64,11 @@ async fn register_loop(
             .map(|i| i.to_string())
             .unwrap_or_else(|_| my_ip.clone());
 
+        let ch = shared::sign::rand_hex(16);
         let r = cl.post(format!("http://{}:{}/register", master_ip, MASTER_PORT))
             .header("X-Secret", &secret)
             .json(&serde_json::json!({
+                "ch": ch,
                 "ip": current_ip,
                 "mac": mac,
                 "hostname": hostname,
@@ -79,7 +81,14 @@ async fn register_loop(
             Ok(resp) if resp.status().is_success() => {
                 // Har safar (30s) master holati bilan tenglashtiramiz:
                 // o'chiq paytda o'tkazib yuborilgan buyruqlar shu yo'l bilan yetib keladi.
-                if let Ok(v) = resp.json::<serde_json::Value>().await {
+                // Javob imzolangan bo'lishi shart: soxta "master" nazoratni o'chira olmasin
+                let sig = resp.headers().get("X-Sig").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                let raw = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+                let trusted = shared::sign::verify_reply(&ch, &raw, &sig);
+                if !trusted && attempt % 20 == 1 {
+                    write_log(&format!("IMZO: {} javobi imzosiz yoki noto'g'ri — holat qabul qilinmadi", master_ip));
+                }
+                if let Some(v) = serde_json::from_slice::<serde_json::Value>(&raw).ok().filter(|_| trusted) {
                     let want_exam = v["exam"].as_bool().unwrap_or(false);
                     let want_mon = v["monitor"].as_bool().unwrap_or(false);
 
@@ -183,6 +192,35 @@ async fn register_loop(
 
         sleep(Duration::from_secs(30)).await;
     }
+}
+
+/// Master imzosi bilan kelgan so'rov (tanasi bilan). Imzosiz yoki eski so'rov — rad etiladi.
+fn signed() -> impl Filter<Extract = (warp::hyper::body::Bytes,), Error = warp::Rejection> + Clone {
+    let body = warp::get().map(warp::hyper::body::Bytes::new)
+        .or(warp::body::content_length_limit(50 * 1024 * 1024).and(warp::body::bytes()))
+        .unify();
+    warp::method()
+        .and(warp::path::full())
+        .and(warp::query::raw().or(warp::any().map(String::new)).unify())
+        .and(warp::header::headers_cloned())
+        .and(body)
+        .and_then(|m: warp::http::Method, p: warp::path::FullPath, q: String,
+                   h: warp::http::HeaderMap, b: warp::hyper::body::Bytes| async move {
+            let path_q = if q.is_empty() { p.as_str().to_string() } else { format!("{}?{}", p.as_str(), q) };
+            let g = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            let hs = [g("X-Name"), g("X-Hash"), g("X-TS"), g("X-Nonce"), g("X-Sig")];
+            let (bb, pq) = (b.clone(), path_q.clone());
+            let res = tokio::task::spawn_blocking(move || shared::sign::verify_request(
+                m.as_str(), &pq, &bb, &hs[0], &hs[1], &hs[2], &hs[3], &hs[4]))
+                .await.unwrap_or(Err("ichki xato"));
+            match res {
+                Ok(()) => Ok(b),
+                Err(e) => {
+                    write_log(&format!("IMZO: rad etildi {} — {}", path_q, e));
+                    Err(warp::reject::custom(Unauthorized))
+                }
+            }
+        })
 }
 
 /// Shu Slave.exe ning SHA-256 xeshi (master yangi versiya kerakmi — shundan biladi)
@@ -314,13 +352,13 @@ async fn main() {
         let sec_cmd = secret.clone();
         let cmd = warp::post()
             .and(warp::path("command"))
-            .and(warp::header::optional::<String>("X-Secret"))
-            .and(warp::body::json())
+            .and(signed())
             .and(warp::any().map(move || (w2.clone(), e2.clone(), ex2.clone(), sec_cmd.clone())))
-            .and_then(|hdr: Option<String>, c: SlaveCommand, (w,e,x,sec): (Arc<Mutex<HashSet<String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, String)| async move {
-                if hdr.as_deref() != Some(&sec) {
-                    return Err(warp::reject::custom(Unauthorized));
-                }
+            .and_then(|raw: warp::hyper::body::Bytes, (w,e,x,sec): (Arc<Mutex<HashSet<String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, String)| async move {
+                let c: SlaveCommand = match serde_json::from_slice(&raw) {
+                    Ok(c) => c,
+                    Err(_) => return Err(warp::reject::custom(Unauthorized)),
+                };
                 // "Bu kompyuter qaysi xonada?" — ekranda so'raymiz, javobni master'ga
                 if c.action == "identify" {
                     let label = c.program.clone().unwrap_or_default();
@@ -337,61 +375,37 @@ async fn main() {
                 Ok::<_, warp::Rejection>(warp::reply::json(&"ok"))
             });
 
-        let sec_upd = secret.clone();
         let update = warp::post()
             .and(warp::path("update"))
-            .and(warp::header::optional::<String>("X-Secret"))
             .and(warp::header::optional::<String>("X-Hash"))
-            .and(warp::body::content_length_limit(50 * 1024 * 1024))
-            .and(warp::body::bytes())
-            .and(warp::any().map(move || sec_upd.clone()))
-            .and_then(|hdr: Option<String>, hash: Option<String>, b: warp::hyper::body::Bytes, sec: String| async move {
-                if hdr.as_deref() != Some(&sec) {
-                    return Err(warp::reject::custom(Unauthorized));
-                }
+            .and(signed())
+            .and_then(|hash: Option<String>, b: warp::hyper::body::Bytes| async move {
                 let data = b.to_vec();
                 tokio::spawn(async move { let _ = self_update(data, hash).await; });
                 Ok::<_, warp::Rejection>(warp::reply::with_status("updating",
                     warp::http::StatusCode::OK))
             });
 
-        let sec_ping = secret.clone();
         let ping = warp::get()
             .and(warp::path("ping"))
-            .and(warp::header::optional::<String>("X-Secret"))
-            .and(warp::any().map(move || sec_ping.clone()))
-            .and_then(|hdr: Option<String>, sec: String| async move {
-                if hdr.as_deref() != Some(&sec) {
-                    return Err(warp::reject::custom(Unauthorized));
-                }
+            .and(signed())
+            .and_then(|_b: warp::hyper::body::Bytes| async move {
                 Ok::<_, warp::Rejection>(warp::reply::with_status("pong", warp::http::StatusCode::OK))
             });
 
-        let sec_progs = secret.clone();
         let progs = warp::get()
             .and(warp::path("programs"))
-            .and(warp::header::optional::<String>("X-Secret"))
-            .and(warp::any().map(move || sec_progs.clone()))
-            .and_then(|hdr: Option<String>, sec: String| async move {
-                if hdr.as_deref() != Some(&sec) {
-                    return Err(warp::reject::custom(Unauthorized));
-                }
+            .and(signed())
+            .and_then(|_b: warp::hyper::body::Bytes| async move {
                 let list = tokio::task::spawn_blocking(refresh_program_list).await.unwrap_or_default();
                 Ok::<_, warp::Rejection>(warp::reply::json(&list))
             });
 
-let sec_file = secret.clone();
         let file_route = warp::post()
             .and(warp::path("file"))
-            .and(warp::header::optional::<String>("X-Secret"))
             .and(warp::header::optional::<String>("X-Name"))
-            .and(warp::body::content_length_limit(50 * 1024 * 1024))
-            .and(warp::body::bytes())
-            .and(warp::any().map(move || sec_file.clone()))
-            .and_then(|hdr: Option<String>, name: Option<String>, b: warp::hyper::body::Bytes, sec: String| async move {
-                if hdr.as_deref() != Some(&sec) {
-                    return Err(warp::reject::custom(Unauthorized));
-                }
+            .and(signed())
+            .and_then(|name: Option<String>, b: warp::hyper::body::Bytes| async move {
                 let name = name.and_then(|h| hex_to_name(&h)).unwrap_or_else(|| "fayl".into());
                 let data = b.to_vec();
                 let res = tokio::task::spawn_blocking(move || save_to_desktop(&name, &data))
@@ -404,16 +418,11 @@ let sec_file = secret.clone();
 
 write_log(&format!("HTTP server on {}", MASTER_PORT));
         // Ekran rasmi (JPEG): /screen?w=<eni>&q=<sifat> — faqat master so'raganda olinadi
-        let sec_scr = secret.clone();
         let screen = warp::get()
             .and(warp::path("screen"))
-            .and(warp::header::optional::<String>("X-Secret"))
             .and(warp::query::<HashMap<String, String>>())
-            .and(warp::any().map(move || sec_scr.clone()))
-            .and_then(|hdr: Option<String>, q: HashMap<String, String>, sec: String| async move {
-                if hdr.as_deref() != Some(&sec) {
-                    return Err(warp::reject::custom(Unauthorized));
-                }
+            .and(signed())
+            .and_then(|q: HashMap<String, String>, _b: warp::hyper::body::Bytes| async move {
                 let w = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(800);
                 let ql = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(60);
                 let jpg = tokio::task::spawn_blocking(move || capture_screen_jpeg(w, ql))
@@ -441,6 +450,8 @@ write_log(&format!("HTTP server on {}", MASTER_PORT));
         std::process::exit(0);
     }
 
+    // Qo'lda qayta o'rnatish: master kalitini qaytadan oladi (master qayta o'rnatilgan bo'lsa)
+    shared::sign::forget_pinned();
     install_copy(&exe, &target, "Slave.exe");
 
     if let Ok(cwd) = std::env::current_dir() {

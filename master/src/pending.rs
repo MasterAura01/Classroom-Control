@@ -72,7 +72,7 @@ pub fn check(ip: &str, ver: Option<&str>, secret: &str) {
             .timeout(std::time::Duration::from_secs(120)).build().unwrap()
             .post(format!("http://{}:{}/update", ip, MASTER_PORT))
             .header("X-Secret", &sec).header("X-Hash", &hash)
-            .body(bytes).send().await
+            .body(bytes).ssend().await
             .map(|r| r.status().is_success()).unwrap_or(false);
         write_log(&format!("KECHIKKAN YANGILANISH: {} — {}", ip, if ok { "yuborildi" } else { "yetib bormadi" }));
         if ok { events::add(&ip, "yangilash", "📥 Slave yangilandi (yonganidan keyin)"); }

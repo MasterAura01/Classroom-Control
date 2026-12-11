@@ -18,6 +18,8 @@ mod rooms;
 mod events;
 mod pending;
 mod botcfg;
+mod ssend;
+use ssend::SignedSend;
 
 // =============================================
 // CONFIG
@@ -605,7 +607,7 @@ async fn discover_slaves(my_ip: &str, secret: &str, subnet: &str) -> Vec<String>
     let mut alive = Vec::new();
     for ip in found {
         if let Ok(r) = client.get(format!("http://{}:{}/ping", ip, MASTER_PORT))
-            .header("X-Secret", secret).send().await {
+            .header("X-Secret", secret).ssend().await {
             if r.status().is_success() { alive.push(ip); }
         }
     }
@@ -694,8 +696,18 @@ async fn start_http(
                 "blacklist": rooms::blacklist(),
                 "sites": rooms::sites(),
                 "whitelist": allowed,
+                // Imzo: slave shu ochiq kalitni eslab qoladi va javobni tekshiradi
+                "pk": shared::sign::master_pub_hex(),
+                "t": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64).unwrap_or(0),
             });
-            Ok::<_, warp::Rejection>(warp::reply::json(&st_json))
+            let body = serde_json::to_vec(&st_json).unwrap_or_default();
+            let sig = shared::sign::sign_reply(b["ch"].as_str().unwrap_or(""), &body);
+            Ok::<_, warp::Rejection>(warp::http::Response::builder()
+                .header("Content-Type", "application/json")
+                .header("X-Sig", sig)
+                .body(body)
+                .unwrap_or_default())
         });
 
     // Master tarmoqdan buyruq QABUL QILMAYDI: u faqat bot va boshqaruv oynasi orqali
@@ -777,7 +789,7 @@ async fn broadcast_to(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Op
                 .header("X-Secret", &secret_owned)
                 .json(&c_owned)
                 .timeout(std::time::Duration::from_secs(5))
-                .send().await;
+                .ssend().await;
             (ip, action, r)
         });
     }
@@ -820,7 +832,7 @@ async fn push_slave_update(bytes: Vec<u8>, slaves: &SlaveList, config: &Config) 
         set.spawn(async move {
             cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
                 .header("X-Secret", &sec).header("X-Hash", &h)
-                .body(b).send().await
+                .body(b).ssend().await
                 .map(|r| r.status().is_success()).unwrap_or(false)
         });
     }
@@ -844,7 +856,7 @@ async fn get_screen(ip: &str, config: &Config, w: u32, q: u8) -> Option<Vec<u8>>
         .get(format!("http://{}:{}/screen?w={}&q={}", ip, MASTER_PORT, w, q))
         .header("X-Secret", &config.http_secret)
         .timeout(std::time::Duration::from_secs(8))
-        .send().await.ok()?;
+        .ssend().await.ok()?;
     if !r.status().is_success() { return None; }
     r.bytes().await.ok().map(|b| b.to_vec())
 }
@@ -906,7 +918,7 @@ async fn identify_pcs(slaves: &SlaveList, config: &Config) -> (usize, usize) {
         let (cl, sec) = (cl.clone(), config.http_secret.clone());
         set.spawn(async move {
             cl.post(format!("http://{}:{}/command", ip, MASTER_PORT))
-                .header("X-Secret", &sec).json(&cmd).send().await
+                .header("X-Secret", &sec).json(&cmd).ssend().await
                 .map(|r| r.status().is_success()).unwrap_or(false)
         });
     }
@@ -958,7 +970,7 @@ async fn compute_status(
         let cl = cl.clone();
         set.spawn(async move {
             let ok = if let Ok(r) = cl.get(format!("http://{}:{}/ping", ip, MASTER_PORT))
-                .header("X-Secret", &secret).send().await {
+                .header("X-Secret", &secret).ssend().await {
                 r.status().is_success()
             } else { false };
             (ip, ok)
@@ -1172,7 +1184,7 @@ async fn handle_message(
                 let ok = reqwest::Client::new()
                     .post(format!("http://{}:{}/command", target, MASTER_PORT))
                     .header("X-Secret", &config.http_secret).json(&cmd)
-                    .timeout(std::time::Duration::from_secs(5)).send().await
+                    .timeout(std::time::Duration::from_secs(5)).ssend().await
                     .map(|r| r.status().is_success()).unwrap_or(false);
                 let name = { let map = slaves.lock().unwrap(); pc_label(&map, &config.self_ip, &target) };
                 if ok { format!("💬 Xabar yuborildi: {}", name) } else { format!("⚠️ {} javob bermadi", name) }
@@ -1356,7 +1368,7 @@ async fn handle_message(
                     .header("X-Secret", &config.http_secret)
                     .json(&cmd)
                     .timeout(std::time::Duration::from_secs(5))
-                    .send().await;
+                    .ssend().await;
             }
             let _ = bot.send_message(cid, format!("🔒 Input blok: {} -> {}", parts[1], target)).await;
         }
@@ -1734,7 +1746,7 @@ async fn handle_callback(
                 let sec = config.http_secret.clone();
                 set.spawn(async move {
                     match cl.get(format!("http://{}:{}/programs", ip, MASTER_PORT))
-                        .header("X-Secret", &sec).send().await {
+                        .header("X-Secret", &sec).ssend().await {
                         Ok(r) if r.status().is_success() => r.json::<Vec<String>>().await.ok(),
                         _ => None,
                     }
@@ -1833,7 +1845,7 @@ let progs = load_program_list();
                 .header("X-Secret", &config.http_secret)
                 .json(&cmd)
                 .timeout(std::time::Duration::from_secs(5))
-                .send().await;
+                .ssend().await;
             let _ = bot.edit_message_text(chat_id, msg_id,
                 format!("🗑️ {} o'chirilmoqda...", ip))
                 .reply_markup(menu_programs_kb()).await;
@@ -2018,7 +2030,7 @@ let progs = load_program_list();
                     .header("X-Secret", &sec)
                     .header("X-Name", &nh)
                     .body(b)
-                    .send().await
+                    .ssend().await
                     .map(|r| r.status().is_success())
                     .unwrap_or(false);
                 (ip, ok)
@@ -2155,7 +2167,7 @@ let p: Vec<&str> = data.split(':').collect();
             .header("X-Secret", &config.http_secret)
             .json(&cmd)
             .timeout(std::time::Duration::from_secs(5))
-            .send().await
+            .ssend().await
             .map(|r| r.status().is_success())
             .unwrap_or(false)
         };
@@ -2253,6 +2265,9 @@ async fn main() {
             return; // allaqachon ishlayapti (qo'riqchi har daqiqada tekshiradi)
         }
         panel::init_panel_token();
+        if !shared::sign::master_init() {
+            write_log("XATO: imzo kaliti yo'q — o'quvchi kompyuterlari buyruqlarni qabul qilmaydi");
+        }
         unfreeze_on_start();
         restore_input_block();
         // Oddiy (admin bo'lmagan) hisobda: hosts, registry, firewall, blok ishlamaydi

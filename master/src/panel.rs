@@ -553,7 +553,7 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
                 .header("X-Secret", &c.http_secret)
                 .json(&cmd)
                 .timeout(std::time::Duration::from_secs(5))
-                .send().await
+                .ssend().await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false)
         };
@@ -595,7 +595,7 @@ async fn api_file(st: &AppState, target: &str, name: String,
                 .header("X-Secret", &sec)
                 .header("X-Name", &nh)
                 .body(b)
-                .send().await
+                .ssend().await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
             (ip, ok)
@@ -632,7 +632,7 @@ async fn api_scan(st: &AppState) -> serde_json::Value {
         let (cl, sec) = (cl.clone(), c.http_secret.clone());
         set.spawn(async move {
             match cl.get(format!("http://{}:{}/programs", ip, MASTER_PORT))
-                .header("X-Secret", &sec).send().await {
+                .header("X-Secret", &sec).ssend().await {
                 Ok(r) if r.status().is_success() => r.json::<Vec<String>>().await.ok(),
                 _ => None,
             }

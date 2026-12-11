@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+pub mod sign;
 use std::fs;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
