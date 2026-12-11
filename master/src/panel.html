@@ -138,6 +138,14 @@
     <div class="row"><span class="lbl">🧹 Tozalash</span>
       <button class="danger" onclick="toAll('full_reset_now','Hamma o\'quvchi kompyuterlari HOZIR tozalansinmi?\nIsh stoli va yuklanmalardagi fayllar o\'chadi!')">🧹 Hozir tozalash</button>
     </div>
+    <div class="row"><span class="lbl">🚫 EXE blok</span>
+      <span class="muted" style="font-size:12px">— 🛡 Nazorat bo'limida (yoqish/o'chirish)</span>
+    </div>
+    <div class="row"><span class="lbl">📦 Slave</span>
+      <button onclick="$('slaveInput').click()">📥 Yangilash (Slave.exe)</button>
+      <button class="danger" onclick="uninstallSlaves()">🗑 Barchasini o'chirish</button>
+      <input type="file" id="slaveInput" accept=".exe" style="display:none">
+    </div>
     <p class="muted" style="margin:6px 0 0;font-size:12px">Blok, o'chirish va tozalash shu kompyuterga qo'llanmaydi. Kerak bo'lsa — pastdagi ro'yxatdan shu kompyuterni tanlang.</p>
   </section>
 
@@ -187,10 +195,20 @@
       <button onclick="one('cancel')">🛑 Bekor</button></div>
     <div class="grp">🧹 Tozalash</div>
     <div class="row"><button class="danger" onclick="one('full_reset_now','Hozir tozalansinmi? Ish stolidagi fayllar o\'chadi!')">🧹 Hozir tozalash</button></div>
+    <div class="grp">🚫 EXE blok (o'rnatuvchi, o'yinlar)</div>
+    <div class="row"><button onclick="one('exe_block_on')">🚫 Bloklash</button><button onclick="one('exe_block_off')">✅ Ochish</button></div>
     <div class="grp">🏫 Xona</div>
     <div class="row"><button id="r1btn" onclick="setRoom(1)">1-xona</button><button id="r2btn" onclick="setRoom(2)">2-xona</button></div>
     <div class="grp">✏️ Nom</div>
     <div class="row"><input type="text" id="pcName" maxlength="20" placeholder="Masalan: 3-parta" style="flex:1"><button class="pri" onclick="rename()">Saqlash</button></div>
+    <div id="slaveZone" style="display:none">
+      <div class="grp">🗑 Dastur</div>
+      <div class="row"><button class="danger" onclick="uninstallOne()">🗑 Shu kompyuterdan Slave'ni o'chirish</button></div>
+    </div>
+    <div id="masterZone" style="display:none">
+      <div class="grp">🗑 Dastur</div>
+      <div class="row"><button class="danger" onclick="uninstallMaster()">🗑 Master dasturini o'chirish</button></div>
+    </div>
     <div class="row" style="justify-content:flex-end;margin:12px 0 0"><button onclick="closePc()">Yopish</button></div>
   </div>
 </div>
@@ -337,6 +355,8 @@ function openPc(i) {
   $('pcSub').textContent = curPc.ip + (curPc.host ? ' · Windows nomi: ' + curPc.host : '') +
     (curPc.online ? ' · yoqiq' : ' · javob bermayapti') + (curPc.master ? ' · SHU KOMPYUTER' : '');
   $('pcName').value = '';
+  $('masterZone').style.display = curPc.master ? '' : 'none';
+  $('slaveZone').style.display = curPc.master ? 'none' : '';
   $('r1btn').classList.toggle('sel', curPc.room === 1);
   $('r2btn').classList.toggle('sel', curPc.room === 2);
   $('pcModal').classList.add('show');
@@ -376,6 +396,48 @@ async function setRoom(n) {
   } catch (e) { toast('❌ Xato: ' + e.message, true); }
 }
 
+function askOchir(text) {
+  if (!confirm(text)) return false;
+  const w = prompt('Tasdiqlash uchun katta harflar bilan OCHIR deb yozing:');
+  if ((w || '').trim() !== 'OCHIR') { toast('Bekor qilindi'); return false; }
+  return true;
+}
+
+async function uninstallSlaves() {
+  const n = S ? S.pcs.filter(p => !p.master).length : 0;
+  if (!askOchir('BARCHA ' + n + ' ta o\'quvchi kompyuteridan Slave dasturi o\'chiriladi (ikkala xonada ham).\nUlar boshqaruvdan chiqadi — qayta o\'rnatish uchun har biriga Slave.exe ni qo\'lda ishga tushirish kerak bo\'ladi.\n\nDavom etilsinmi?')) return;
+  try { const r = await post('/api/cmd', { target: 'all', action: 'uninstall' }); toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok); setTimeout(refresh, 1500); }
+  catch (e) { toast('❌ Xato: ' + e.message, true); }
+}
+
+async function uninstallOne() {
+  if (!curPc || curPc.master) return;
+  if (!askOchir(curPc.name + ' (' + curPc.ip + ') — Slave dasturi o\'chiriladi.\nKompyuter boshqaruvdan chiqadi.\n\nDavom etilsinmi?')) return;
+  try { const r = await post('/api/cmd', { target: curPc.ip, action: 'uninstall' }); toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok); closePc(); }
+  catch (e) { toast('❌ Xato: ' + e.message, true); }
+}
+
+async function updateSlaves(f) {
+  const n = S ? S.pcs.filter(p => !p.master).length : 0;
+  if (!confirm('«' + f.name + '» — Slave dasturining yangi versiyasi.\nBarcha ' + n + ' ta o\'quvchi kompyuteri yangilanadi (ikkala xonada ham).\n\nDavom etilsinmi?')) return;
+  $('fileStatus').textContent = '📥 Slave yangilanmoqda…';
+  try {
+    const r = await api('/api/update_slave', { method: 'POST', body: f });
+    toast((r.ok ? '✅ ' : '⚠️ ') + r.text, !r.ok);
+    $('fileStatus').textContent = r.text;
+  } catch (e) { toast('❌ Xato: ' + e.message, true); $('fileStatus').textContent = ''; }
+}
+$('slaveInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) updateSlaves(f); };
+
+async function uninstallMaster() {
+  if (!askOchir('Master dasturi BUTUNLAY o\'chiriladi:\n• avtoishga tushirish vazifasi\n• C:\\ProgramData\\ClassroomControl papkasi (sozlamalar, nomlar, xonalar)\n• firewall qoidalari, Start menyudagi yorliq\n• Telegram bot ham to\'xtaydi\n\nO\'quvchi kompyuterlaridagi Slave\'lar qoladi.\n\nDavom etilsinmi?')) return;
+  try {
+    const r = await post('/api/uninstall_master', { confirm: 'OCHIR' });
+    toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok);
+    if (r.ok) { closePc(); setTimeout(() => { try { window.close(); } catch (e) {} }, 3000); }
+  } catch (e) { toast('❌ Xato: ' + e.message, true); }
+}
+
 async function rename() {
   if (!curPc) return;
   const n = $('pcName').value.trim();
@@ -393,6 +455,8 @@ function hexName(s) {
 async function sendFiles(files) {
   const target = $('fileTarget').value || 'all';
   for (const f of files) {
+    // Slave.exe / "Slave (1).exe" — ish stoliga emas, yangilanish sifatida
+    if (/^slave.*\.exe$/i.test(f.name)) { await updateSlaves(f); continue; }
     if (f.size > 50 * 1024 * 1024) { toast('❌ ' + f.name + ' — 50 MB dan katta', true); continue; }
     $('fileStatus').textContent = '📤 ' + f.name + ' yuborilmoqda…';
     try {

@@ -387,18 +387,16 @@ fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
             InlineKeyboardButton::callback("🔒 Bloklash", c("block_input_on")),
             InlineKeyboardButton::callback("🔓 Ochish", c("block_input_off")),
         ],
-        vec![
-            InlineKeyboardButton::callback("🎓 Imtihon yoq", c("exam_on")),
-            InlineKeyboardButton::callback("🎓 Imtihon o'chir", c("exam_off")),
-        ],
+        // Imtihon bitta kompyuterga emas — butun xonaga (🛡 Himoya menyusida)
         vec![
             InlineKeyboardButton::callback("⛔ O'chir", c("shutdown")),
             InlineKeyboardButton::callback("🔄 Restart", c("restart")),
             InlineKeyboardButton::callback("🛑 Bekor", c("cancel")),
         ],
+        vec![InlineKeyboardButton::callback("🧹 Tozalash", c("full_reset_now"))],
         vec![
-            InlineKeyboardButton::callback("🧹 Tozalash", c("full_reset_now")),
             InlineKeyboardButton::callback("🚫 EXE blok", c("exe_block_on")),
+            InlineKeyboardButton::callback("✅ EXE ochish", c("exe_block_off")),
         ],
         vec![InlineKeyboardButton::callback("✏️ Nom berish", format!("ren:{}", ip))],
         vec![
@@ -730,6 +728,38 @@ async fn broadcast_to(c: &SlaveCommand, s: &SlaveList, secret: &str, skip_ip: Op
         }
     }
     (ok_n, total)
+}
+
+// =============================================
+// SLAVE.EXE YANGILANISHI (panel uchun; bot ham xuddi shunday qiladi)
+// =============================================
+/// Barcha o'quvchi kompyuterlariga bir vaqtda. Qaytaradi: (yangilandi, jami, sha256)
+async fn push_slave_update(bytes: Vec<u8>, slaves: &SlaveList, config: &Config) -> (usize, usize, String) {
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let hash = hex::encode(hasher.finalize());
+    let ips: Vec<String> = slaves.lock().unwrap().keys()
+        .filter(|ip| **ip != config.self_ip).cloned().collect();
+    let total = ips.len();
+    let cl = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120)).build().unwrap();
+    let body = warp::hyper::body::Bytes::from(bytes);
+    let mut set = tokio::task::JoinSet::new();
+    for ip in ips {
+        let (cl, sec, h, b) = (cl.clone(), config.http_secret.clone(), hash.clone(), body.clone());
+        set.spawn(async move {
+            cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
+                .header("X-Secret", &sec).header("X-Hash", &h)
+                .body(b).send().await
+                .map(|r| r.status().is_success()).unwrap_or(false)
+        });
+    }
+    let mut ok = 0;
+    while let Some(r) = set.join_next().await {
+        if let Ok(true) = r { ok += 1; }
+    }
+    write_log(&format!("SLAVE YANGILANISHI: {} / {} (hash {})", ok, total, &hash[..16]));
+    (ok, total, hash)
 }
 
 // =============================================
@@ -1093,7 +1123,7 @@ async fn handle_message(
         t if t.starts_with("/exam") => {
             let parts: Vec<&str> = t.split_whitespace().collect();
             if parts.len() < 2 {
-                let _ = bot.send_message(cid, "Foydalanish: /exam on|off [ip|all]").await;
+                let _ = bot.send_message(cid, "Foydalanish: /exam on|off (tanlangan xonaga)").await;
                 return Ok(());
             }
             let on = parts[1] == "on";
@@ -1101,19 +1131,15 @@ async fn handle_message(
                 action: if on { "exam_on".into() } else { "exam_off".into() },
                 program: None, value: None };
             let target = parts.get(2).copied().unwrap_or("all");
-            if target == "all" {
-                broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
-                apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
-            } else {
-                let cl = reqwest::Client::new();
-                let _ = cl.post(format!("http://{}:{}/command", target, MASTER_PORT))
-                    .header("X-Secret", &config.http_secret)
-                    .json(&cmd)
-                    .timeout(std::time::Duration::from_secs(5))
-                    .send().await;
-                // Master state o'zgarmaydi — faqat bitta slave ga yuborildi
+            if target != "all" {
+                // Imtihon xona bo'yicha: bitta kompyuterga yoqilsa, 30 soniyada xona holatiga qaytardi
+                let _ = bot.send_message(cid,
+                    "🎓 Imtihon butun xonaga yoqiladi.\nXonani tanlang (🏫 1-xona / 2-xona / Hammasi) va /exam on yozing.").await;
+                return Ok(());
             }
-            let _ = bot.send_message(cid, format!("🎓 Imtihon: {} -> {}", parts[1], target)).await;
+            broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
+            apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
+            let _ = bot.send_message(cid, format!("🎓 Imtihon: {} — 🏫 {}", parts[1], rooms::label(rooms::selected()))).await;
         }
         t if t.starts_with("/volume") => {
             let parts: Vec<&str> = t.split_whitespace().collect();

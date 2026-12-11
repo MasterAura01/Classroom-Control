@@ -272,6 +272,49 @@ pub fn routes(st: Arc<AppState>)
             })))
         });
 
+    // Master dasturini butunlay o'chirish (panelda ikki marta tasdiqlanadi).
+    // Javob avval qaytadi, o'chirish 2 soniyadan keyin boshlanadi.
+    let uninstall = warp::post()
+        .and(warp::path!("api" / "uninstall_master"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .and(st_f.clone())
+        .and_then(|body: serde_json::Value, st: Arc<AppState>| async move {
+            if body["confirm"].as_str() != Some("OCHIR") {
+                return Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({
+                    "ok": false, "text": "Tasdiqlanmadi"})));
+            }
+            write_log("PANEL: Master dasturi o'chirilmoqda (uninstall)");
+            let (wl, en, ex) = (st.wl.clone(), st.en.clone(), st.exam.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let cmd = SlaveCommand { action: "uninstall".into(), program: None, value: None };
+                apply_command(&cmd, &wl, &en, &ex);
+            });
+            Ok(warp::reply::json(&serde_json::json!({
+                "ok": true, "text": "Master dasturi o'chirilmoqda. Oyna yopiladi."})))
+        });
+
+    // Slave.exe ning yangi versiyasi — barcha o'quvchi kompyuterlariga
+    let update = warp::post()
+        .and(warp::path!("api" / "update_slave"))
+        .and(auth())
+        .and(warp::body::content_length_limit(50 * 1024 * 1024))
+        .and(warp::body::bytes())
+        .and(st_f.clone())
+        .and_then(|body: warp::hyper::body::Bytes, st: Arc<AppState>| async move {
+            if body.len() < 1024 || &body[..2] != b"MZ" {
+                return Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({
+                    "ok": false, "text": "Bu .exe dastur fayli emas"})));
+            }
+            let (ok, total, hash) = push_slave_update(body.to_vec(), &st.slaves, &st.config).await;
+            Ok(warp::reply::json(&serde_json::json!({
+                "ok": ok == total,
+                "text": format!("Slave yangilandi: {} / {} kompyuter (hash {}…). Javob bermaganlar — yoqilmagan kompyuterlar.",
+                    ok, total, &hash[..12])
+            })))
+        });
+
     let scan = warp::post()
         .and(warp::path!("api" / "scan"))
         .and(auth())
@@ -280,7 +323,7 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(warp::reply::json(&api_scan(&st).await))
         });
 
-    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify)
+    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update)
 }
 
 // ---------------------------------------------
@@ -362,15 +405,21 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
     };
     write_log(&format!("PANEL: {} -> {}", action, target));
 
+    // Master dasturi bu yerdan o'chirilmaydi (buning uchun alohida, ikki marta tasdiqli tugma bor)
+    if action == "uninstall" && target == c.self_ip {
+        return serde_json::json!({"ok": false, "text": "Master bu yerdan o'chirilmaydi"});
+    }
+
     if target == "all" {
-        // Dastur ruxsatlari — umumiy (ikkala xonaga); qolgan buyruqlar — tanlangan xonaga
-        let global = matches!(action.as_str(), "allow" | "deny" | "allowall" | "denyall");
+        // Dastur ruxsatlari va "barcha Slave'larni o'chirish" — umumiy (xonadan qat'i nazar);
+        // qolgan buyruqlar — tanlangan xonaga
+        let global = matches!(action.as_str(), "allow" | "deny" | "allowall" | "denyall" | "uninstall");
         let (ok_n, total) = broadcast_to(&cmd, &st.slaves, &c.http_secret, Some(&c.self_ip), !global).await;
         // O'qituvchi shu kompyuterda o'tiribdi: blok/o'chirish/tozalash bu yerga qo'llanmaydi
         // (kerak bo'lsa — ro'yxatdan shu kompyuterni alohida tanlang).
         // Master tanlangan xonada bo'lmasa — unga umuman qo'llanmaydi.
         let skip_self = matches!(action.as_str(),
-            "block_input_on" | "shutdown" | "restart" | "full_reset_now")
+            "block_input_on" | "shutdown" | "restart" | "full_reset_now" | "uninstall")
             || (!global && !rooms::master_selected());
         if !skip_self {
             apply_on_master(&cmd, &st.wl, &st.en, &st.exam, &st.vol, &st.sleep, c.self_apply_destructive);
@@ -380,7 +429,7 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
         if ok_n < total {
             text.push_str(&format!(" — {} tasi javob bermadi", total - ok_n));
         }
-        if skip_self && rooms::master_selected() {
+        if skip_self && rooms::master_selected() && action != "uninstall" {
             text.push_str(" (bu kompyuterga qo'llanmadi)");
         }
         serde_json::json!({"ok": ok_n == total, "text": text})
