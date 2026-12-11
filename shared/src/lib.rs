@@ -334,16 +334,14 @@ pub fn resolve_instances(exe_name: &str) -> bool {
         if sess == my_sess {
             // bir sessiyada ikkita — eskisi qoladi
             if (p.start_time(), usize::from(*pid)) < my_key {
-                write_log(&format!("{}: shu sessiyada allaqachon ishlayapti — chiqaman", exe_name));
-                return true;
+                return true; // jimgina — qo'riqchi har daqiqada shu yerga keladi
             }
             continue; // u yangiroq — o'zi chiqadi
         }
         if my_sess == Some(active) {
             to_kill.push(*pid);
         } else {
-            write_log(&format!("{}: ekrandagi sessiyada boshqa nusxa bor — chiqaman", exe_name));
-            return true;
+            return true; // ekrandagi sessiyada boshqa nusxa bor
         }
     }
 
@@ -390,12 +388,16 @@ pub fn is_another_instance(exe_name: &str) -> bool {
 /// Shuningdek: batareyada ham ishlaydi, 72 soatlik cheklov yo'q, ikkinchi nusxa ochilmaydi.
 pub fn install_task(task_name: &str, target: &std::path::Path) {
     // S-1-5-32-545 = "Users" guruhi (barcha hisoblar unga kiradi; nomi tilga bog'liq emas)
+    // QO'RIQCHI: kirgandan keyin har 1 daqiqada qayta ishga tushirishga urinadi —
+    // o'quvchi Task Manager'dan yopsa ham, 1 daqiqada qaytadi (ishlab turgan bo'lsa,
+    // yangi nusxa darhol, jimgina chiqib ketadi).
     // Ishga tushish: (1) hisobga kirganda; (2) hisobga QAYTILGANDA ("Сменить пользователя"
     // bilan qaytish — ConsoleConnect). Nusxalarni dasturning o'zi tartibga soladi
     // (resolve_instances), shuning uchun vazifa parallel nusxaga ruxsat beradi.
     let script = format!(
         "$a = New-ScheduledTaskAction -Execute '{exe}'; \
          $t1 = New-ScheduledTaskTrigger -AtLogOn; \
+         try {{ $t1.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition }} catch {{ }}; \
          try {{ \
            $c = Get-CimClass -Namespace ROOT\\Microsoft\\Windows\\TaskScheduler -ClassName MSFT_TaskSessionStateChangeTrigger; \
            $t2 = New-CimInstance -CimClass $c -ClientOnly -Property @{{ StateChange = 1; Enabled = $true }}; \
@@ -860,6 +862,7 @@ pub fn perform_full_reset() {
         .creation_flags(CREATE_NO_WINDOW).output();
     // Imtihon brauzer bloklari ham (aks holda AI bloki imtihondan keyin ham qolib ketardi)
     remove_exam_browser_policies();
+    remove_strict_sites();
 
     // 5. Clipboard tozalash
     let _ = std::process::Command::new("powershell")
@@ -1339,7 +1342,29 @@ pub fn apply_exam_browser_policies() {
 }
 
 pub fn remove_exam_browser_policies() {
-    let Ok(text) = fs::read_to_string(exam_policy_record()) else { return };
+    if remove_policy_record(&exam_policy_record()) {
+        write_log("Brauzer siyosatlari: imtihon bloklari olib tashlandi");
+    }
+}
+
+/// Ro'yxat qiymatlari 1, 2, 3... uzluksiz bo'lishi shart (brauzer birinchi bo'shliqda to'xtaydi).
+/// Biror yozuv olib tashlangach — qolganlarini qayta raqamlaymiz.
+fn compact_list(key: &str) {
+    let mut vals: Vec<(u32, String)> = reg_values(key).into_iter()
+        .filter_map(|(n, t, d)| if t == "REG_SZ" { n.parse::<u32>().ok().map(|i| (i, d)) } else { None })
+        .collect();
+    vals.sort_by_key(|(i, _)| *i);
+    if vals.iter().enumerate().all(|(k, (i, _))| *i == k as u32 + 1) { return; }
+    let mut v: Vec<(String, Option<String>)> = vals.iter().map(|(i, _)| (i.to_string(), None)).collect();
+    for (k, (_, d)) in vals.iter().enumerate() {
+        v.push(((k + 1).to_string(), reg_file_value("REG_SZ", d)));
+    }
+    let _ = reg_import(&[(key.to_string(), v)]);
+}
+
+/// Yozuv fayli bo'yicha o'zimiz qo'ygan siyosatlarni olib tashlash. true — olib tashlandi.
+fn remove_policy_record(record: &std::path::Path) -> bool {
+    let Ok(text) = fs::read_to_string(record) else { return false };
     let mut sections: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
     let mut add = |key: &str, name: &str, val: Option<String>| {
         match sections.iter_mut().find(|(k, _)| k == key) {
@@ -1357,11 +1382,70 @@ pub fn remove_exam_browser_policies() {
             _ => {}
         }
     }
+    let list_keys: Vec<String> = sections.iter()
+        .filter(|(k, _)| k.ends_with("URLBlocklist") || k.ends_with("URLAllowlist"))
+        .map(|(k, _)| k.clone()).collect();
     if reg_import(&sections) {
-        let _ = fs::remove_file(exam_policy_record());
-        write_log("Brauzer siyosatlari: imtihon bloklari olib tashlandi");
+        for k in &list_keys { compact_list(k); }
+        let _ = fs::remove_file(record);
+        true
     } else {
         write_log("XATO: brauzer siyosatlari olib tashlanmadi (reg import)");
+        false
+    }
+}
+
+// =============================================
+// IMTIHON: FAQAT RUXSAT ETILGAN SAYTLAR (masalan, eMaktab)
+// =============================================
+// URLBlocklist "*" — hamma sayt yopiq; URLAllowlist — faqat ro'yxatdagilar ochiladi
+// (subdomenlar bilan: "emaktab.uz" -> login.emaktab.uz ham). Boshqaruv oynasi uchun
+// 127.0.0.1 / localhost doim ochiq.
+
+fn strict_record() -> PathBuf { install_dir().join("strict_policies.txt") }
+
+/// Hozir qo'yilgan saytlar ro'yxati (qo'yilmagan bo'lsa — None)
+pub fn strict_sites_applied() -> Option<Vec<String>> {
+    let text = fs::read_to_string(strict_record()).ok()?;
+    Some(text.lines().filter_map(|l| l.strip_prefix("S|")).map(|s| s.to_string()).collect())
+}
+
+pub fn apply_strict_sites(sites: &[String]) {
+    if strict_sites_applied().is_some() { remove_policy_record(&strict_record()); }
+    let mut allow: Vec<String> = sites.iter().map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty()).collect();
+    for a in ["127.0.0.1", "localhost"] {
+        if !allow.iter().any(|x| x == a) { allow.push(a.to_string()); }
+    }
+
+    let mut rec: Vec<String> = sites.iter().map(|s| format!("S|{}", s.trim().to_lowercase())).collect();
+    let mut sections: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
+    for &root in BROWSER_POLICY_ROOTS {
+        for (sub, items) in [("URLBlocklist", vec!["*".to_string()]), ("URLAllowlist", allow.clone())] {
+            let key = format!("{}\\{}", root, sub);
+            let existing = reg_values(&key);
+            let mut n: u32 = existing.iter().filter_map(|(nm, _, _)| nm.parse::<u32>().ok()).max().unwrap_or(0);
+            let mut vals = Vec::new();
+            for u in &items {
+                if existing.iter().any(|(_, _, d)| d.eq_ignore_ascii_case(u)) { continue; }
+                n += 1;
+                vals.push((n.to_string(), reg_file_value("REG_SZ", u)));
+                rec.push(format!("L|{}|{}", key, n));
+            }
+            sections.push((key, vals));
+        }
+    }
+    if reg_import(&sections) {
+        let _ = fs::write(strict_record(), rec.join("\n"));
+        write_log(&format!("Faqat ruxsat etilgan saytlar YOQILDI: {}", sites.join(", ")));
+    } else {
+        write_log("XATO: 'faqat ruxsat etilgan saytlar' yozilmadi (reg import)");
+    }
+}
+
+pub fn remove_strict_sites() {
+    if remove_policy_record(&strict_record()) {
+        write_log("Faqat ruxsat etilgan saytlar O'CHIRILDI");
     }
 }
 
@@ -1923,6 +2007,12 @@ pub fn apply_command(
         "sleep_off" => { let _ = disable_sleep(); },
         "sleep_on" => { let _ = enable_sleep(); },
         "uninstall" => { let _ = uninstall_self(); },
+        "strict_on" => {
+            let sites: Vec<String> = cmd.program.as_deref().unwrap_or("")
+                .lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            apply_strict_sites(&sites);
+        }
+        "strict_off" => { remove_strict_sites(); }
         "exe_block_on" => { let _ = block_exe_installers(); }
         "exe_block_off" => { let _ = unblock_exe_installers(); },
         "full_reset_now" => { perform_full_reset(); *exam.lock().unwrap() = false; }

@@ -352,11 +352,17 @@ fn power_keyboard(sleep_on: bool) -> InlineKeyboardMarkup {
 }
 
 fn protect_keyboard(exam_on: bool, exe_block_on: bool) -> InlineKeyboardMarkup {
+    let strict = rooms::sel_strict();
     InlineKeyboardMarkup::new(vec![
         vec![InlineKeyboardButton::callback(
             if exam_on { "🎓 Imtihon (AI saytlar blok) ✅" } else { "🎓 Imtihon (AI saytlar blok) ❌" },
             if exam_on { "all:exam_off" } else { "all:exam_on" },
         )],
+        vec![InlineKeyboardButton::callback(
+            if strict { "🌐 Faqat ruxsat etilgan saytlar ✅" } else { "🌐 Faqat ruxsat etilgan saytlar ❌" },
+            if strict { "all:strict_off" } else { "all:strict_on" },
+        )],
+        vec![InlineKeyboardButton::callback("📝 Ruxsat etilgan saytlar ro'yxati", "sites:edit")],
         vec![InlineKeyboardButton::callback(
             if exe_block_on { "🚫 O'rnatuvchi/o'yin blok ✅" } else { "🚫 O'rnatuvchi/o'yin blok ❌" },
             if exe_block_on { "all:exe_block_off" } else { "all:exe_block_on" },
@@ -644,10 +650,13 @@ async fn start_http(
             };
             // Slave o'z XONASINING holatini oladi
             let (room_exam, room_mon) = rooms::room_flags(b["ip"].as_str().unwrap_or(""));
+            let room_strict = rooms::room_strict(b["ip"].as_str().unwrap_or(""));
             let st_json = serde_json::json!({
                 "ok": true,
                 "exam": room_exam,
                 "monitor": room_mon,
+                "strict": room_strict,
+                "sites": rooms::sites(),
                 "whitelist": allowed,
             });
             Ok::<_, warp::Rejection>(warp::reply::json(&st_json))
@@ -1051,6 +1060,22 @@ async fn handle_message(
                     }
                 }
             }
+            return Ok(());
+        }
+    }
+
+    // RUXSAT ETILGAN SAYTLAR: ro'yxatga javob
+    if let (Some(reply), Some(t)) = (msg.reply_to_message(), msg.text()) {
+        if reply.text().map(|rt| rt.starts_with("🌐 Ruxsat etilgan saytlar")).unwrap_or(false) {
+            let list = rooms::parse_sites(t);
+            if list.is_empty() {
+                let _ = bot.send_message(cid, "⚠️ Birorta sayt topilmadi — qaytadan yozing").await;
+                return Ok(());
+            }
+            rooms::set_sites(list.clone());
+            let _ = bot.send_message(cid, format!(
+                "✅ Saqlandi ({} ta):\n{}\n\n\"Faqat ruxsat etilgan saytlar\" yoqilgan xonalarda 30 soniyada yangilanadi.",
+                list.len(), list.join("\n"))).await;
             return Ok(());
         }
     }
@@ -1584,6 +1609,19 @@ let progs = load_program_list();
     }
 
 
+    // RUXSAT ETILGAN SAYTLAR: ro'yxatni so'raymiz (javob handle_message da)
+    if data == "sites:edit" {
+        let cur = rooms::sites();
+        let _ = bot.send_message(chat_id, format!(
+            "🌐 Ruxsat etilgan saytlar — yangi ro'yxat yozing\n\n\
+            Hozir:\n{}\n\n\
+            Shu xabarga javob qilib, har bir saytni yangi qatorda yozing (masalan: emaktab.uz).\n\
+            Sayt subdomenlari bilan ochiladi: emaktab.uz → login.emaktab.uz ham.",
+            cur.join("\n")))
+            .reply_markup(ReplyMarkup::ForceReply(ForceReply::new())).await;
+        return Ok(());
+    }
+
     // NOM BERISH: o'qituvchidan yangi nomni so'raymiz (javob handle_message da)
     if let Some(ip) = data.strip_prefix("ren:") {
         let cur = {
@@ -1817,7 +1855,11 @@ let p: Vec<&str> = data.split(':').collect();
     // ALL (barcha PC larga buyruq) — ✅ TUZATILDI: javob + tugmalar qaytadi
     if p.len() >= 2 && p[0] == "all" {
         let action = p[1];
-        let cmd = SlaveCommand { action: action.into(), program: None, value: None };
+        let cmd = match action {
+            "strict_on" => rooms::strict_cmd(true),
+            "strict_off" => rooms::strict_cmd(false),
+            _ => SlaveCommand { action: action.into(), program: None, value: None },
+        };
         let (ok_n, total) = broadcast(&cmd, &slaves, &config.http_secret, Some(&config.self_ip)).await;
         apply_on_master_sel(&cmd, &wl, &en, &exam, &vol_state, &sleep_state, config.self_apply_destructive);
 
@@ -1826,6 +1868,8 @@ let p: Vec<&str> = data.split(':').collect();
             "restart" => "🔄 Hamma qayta yoqilmoqda (30 soniya)",
             "exam_on" => "🎓 Imtihon YOQILDI",
             "exam_off" => "🎓 Imtihon O'CHIRILDI",
+            "strict_on" => "🌐 Faqat ruxsat etilgan saytlar YOQILDI",
+            "strict_off" => "🌐 Faqat ruxsat etilgan saytlar O'CHIRILDI",
             "mute" => "🔇 Ovoz o'chirildi",
             "unmute" => "🔊 Ovoz yoqildi",
             "block_input_on" => "🔒 Klaviatura/sichqoncha bloklandi",
@@ -1882,8 +1926,7 @@ async fn main() {
 
     if exe == target {
         if resolve_instances("Master.exe") {
-            write_log("Another Master.exe already running. Exiting.");
-            return;
+            return; // allaqachon ishlayapti (qo'riqchi har daqiqada tekshiradi)
         }
         panel::init_panel_token();
         unfreeze_on_start();

@@ -102,6 +102,14 @@
       <label class="sw"><input type="checkbox" id="tExam" onchange="toggle(this,'exam_on','exam_off')"><span></span></label>
     </div>
     <div class="toggle">
+      <div><b>🌐 Faqat ruxsat etilgan saytlar</b><small>Imtihonda boshqa hamma sayt yopiladi</small></div>
+      <label class="sw"><input type="checkbox" id="tStrict" onchange="toggle(this,'strict_on','strict_off')"><span></span></label>
+    </div>
+    <div style="margin:-2px 0 10px 12px">
+      <textarea id="sitesBox" rows="3" style="width:100%;font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:7px" placeholder="emaktab.uz"></textarea>
+      <div class="row" style="margin:4px 0 0"><button onclick="saveSites()">💾 Saytlarni saqlash</button><span class="muted" style="font-size:12px">har qatorda bitta; subdomenlar bilan ochiladi</span></div>
+    </div>
+    <div class="toggle">
       <div><b>🚫 O'rnatuvchi/o'yin blok</b><small>setup.exe, o'yinlar ishga tushmaydi</small></div>
       <label class="sw"><input type="checkbox" id="tExe" onchange="toggle(this,'exe_block_on','exe_block_off')"><span></span></label>
     </div>
@@ -278,6 +286,8 @@ function render() {
   $('hdrVol').textContent = '🔊 ' + S.vol + '%';
   $('tMonitor').checked = S.monitor;
   $('tExam').checked = S.exam;
+  $('tStrict').checked = S.strict;
+  if (document.activeElement !== $('sitesBox')) $('sitesBox').value = (S.sites || []).join('\n');
   $('tExe').checked = S.exe_block;
   $('tSleep').checked = !S.sleep;
   $('tReset').checked = S.reset_next;
@@ -381,6 +391,11 @@ async function identify() {
   try { const r = await post('/api/identify', {}); toast('📍 ' + r.text, !r.ok); }
   catch (e) { toast('❌ Xato: ' + e.message, true); }
   b.disabled = false;
+}
+
+async function saveSites() {
+  try { const r = await post('/api/sites', { text: $('sitesBox').value }); toast((r.ok ? '💾 ' : '⚠️ ') + r.text, !r.ok); $('sitesBox').blur(); refresh(); }
+  catch (e) { toast('❌ Xato: ' + e.message, true); }
 }
 
 async function selRoom(n) {

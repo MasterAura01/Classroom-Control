@@ -315,6 +315,22 @@ pub fn routes(st: Arc<AppState>)
             })))
         });
 
+    // Ruxsat etilgan saytlar ro'yxati: {"text": "emaktab.uz\n..."}
+    let sites = warp::post()
+        .and(warp::path!("api" / "sites"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .and_then(|body: serde_json::Value| async move {
+            let list = rooms::parse_sites(body["text"].as_str().unwrap_or(""));
+            if list.is_empty() {
+                return Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({
+                    "ok": false, "text": "Birorta sayt topilmadi"})));
+            }
+            rooms::set_sites(list.clone());
+            Ok(warp::reply::json(&serde_json::json!({
+                "ok": true, "text": format!("Saqlandi: {} ta sayt", list.len())})))
+        });
+
     let scan = warp::post()
         .and(warp::path!("api" / "scan"))
         .and(auth())
@@ -323,7 +339,7 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(warp::reply::json(&api_scan(&st).await))
         });
 
-    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update)
+    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update).or(sites)
 }
 
 // ---------------------------------------------
@@ -381,6 +397,8 @@ async fn api_state(st: &AppState) -> serde_json::Value {
         "room_sel": rooms::selected(),
         "monitor": rooms::sel_monitor(),
         "exam": rooms::sel_exam(),
+        "strict": rooms::sel_strict(),
+        "sites": rooms::sites(),
         "vol": *st.vol.lock().unwrap(),
         "sleep": *st.sleep.lock().unwrap(),
         "exe_block": exe_block_enabled(),
@@ -398,10 +416,14 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
     if action.is_empty() {
         return serde_json::json!({"ok": false, "text": "Buyruq yo'q"});
     }
-    let cmd = SlaveCommand {
-        action: action.clone(),
-        program: body["program"].as_str().map(|s| s.to_string()),
-        value: body["value"].as_u64(),
+    let cmd = match action.as_str() {
+        "strict_on" => rooms::strict_cmd(true),
+        "strict_off" => rooms::strict_cmd(false),
+        _ => SlaveCommand {
+            action: action.clone(),
+            program: body["program"].as_str().map(|s| s.to_string()),
+            value: body["value"].as_u64(),
+        },
     };
     write_log(&format!("PANEL: {} -> {}", action, target));
 

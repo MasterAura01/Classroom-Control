@@ -25,6 +25,16 @@ pub struct Rooms {
     /// 0 = Hammasi
     #[serde(default)]
     pub selected: u8,
+    /// Imtihon: faqat ruxsat etilgan saytlar ochiladi
+    #[serde(default)]
+    pub strict: [bool; 3],
+    /// Ruxsat etilgan saytlar (ikkala xona uchun umumiy)
+    #[serde(default = "default_sites")]
+    pub sites: Vec<String>,
+}
+
+fn default_sites() -> Vec<String> {
+    vec!["emaktab.uz".into(), "google.com/recaptcha".into(), "recaptcha.net".into()]
 }
 
 static ROOMS: OnceLock<Mutex<Rooms>> = OnceLock::new();
@@ -52,7 +62,7 @@ pub fn init(master: &str, exam0: bool, monitor0: bool) {
     let _ = MASTER_IP.set(master.to_string());
     let r: Rooms = fs::read_to_string(rooms_path()).ok()
         .and_then(|c| serde_json::from_str(&c).ok())
-        .unwrap_or_else(|| Rooms { exam: [exam0; 3], monitor: [monitor0; 3], ..Default::default() });
+        .unwrap_or_else(|| Rooms { exam: [exam0; 3], monitor: [monitor0; 3], sites: default_sites(), ..Default::default() });
     *rooms().lock().unwrap() = r;
 }
 
@@ -123,11 +133,59 @@ pub fn note_action(action: &str) {
             "on" => { r.monitor[i] = true; changed = true; }
             "off" => { r.monitor[i] = false; changed = true; }
             "exam_on" => { r.exam[i] = true; changed = true; }
-            "exam_off" | "full_reset_now" => { r.exam[i] = false; changed = true; }
+            "exam_off" => { r.exam[i] = false; changed = true; }
+            "full_reset_now" => { r.exam[i] = false; r.strict[i] = false; changed = true; }
+            "strict_on" => { r.strict[i] = true; changed = true; }
+            "strict_off" => { r.strict[i] = false; changed = true; }
             _ => {}
         }
     }
     if changed { save(&r); }
+}
+
+pub fn sel_strict() -> bool {
+    let rs = sel_rooms();
+    let r = rooms().lock().unwrap();
+    rs.iter().all(|&i| r.strict[i])
+}
+
+/// Slave'ning xonasida "faqat ruxsat etilgan saytlar" yoqilganmi
+pub fn room_strict(ip: &str) -> bool {
+    let i = eff_room(ip) as usize;
+    rooms().lock().unwrap().strict[i]
+}
+
+pub fn sites() -> Vec<String> { rooms().lock().unwrap().sites.clone() }
+
+pub fn set_sites(list: Vec<String>) {
+    let mut r = rooms().lock().unwrap();
+    r.sites = list;
+    save(&r);
+    write_log(&format!("Ruxsat etilgan saytlar: {}", r.sites.join(", ")));
+}
+
+/// Matndan saytlar ro'yxati: har qatorda bittasi; "https://", "www." va oxiridagi "/" olib tashlanadi
+pub fn parse_sites(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for line in text.split(|c| c == '\n' || c == ',' || c == ' ') {
+        let mut s = line.trim().to_lowercase();
+        for pre in ["https://", "http://", "www."] {
+            if let Some(x) = s.strip_prefix(pre) { s = x.to_string(); }
+        }
+        let s = s.trim_end_matches('/').to_string();
+        if !s.is_empty() && !s.contains(char::is_whitespace) && !v.contains(&s) { v.push(s); }
+    }
+    v.truncate(40);
+    v
+}
+
+/// "Faqat ruxsat saytlar" buyrug'i (yoqishda — saytlar ro'yxati bilan)
+pub fn strict_cmd(on: bool) -> SlaveCommand {
+    SlaveCommand {
+        action: if on { "strict_on".into() } else { "strict_off".into() },
+        program: if on { Some(sites().join("\n")) } else { None },
+        value: None,
+    }
 }
 
 /// Slave ro'yxatdan o'tganda: uning xonasidagi (imtihon, nazorat) holati

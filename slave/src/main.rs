@@ -102,6 +102,26 @@ async fn register_loop(
                         write_log(&format!("SYNC: exam={}", want_exam));
                     }
 
+                    // Faqat ruxsat etilgan saytlar (eski master "strict" yubormaydi — tegmaymiz)
+                    if let Some(want_strict) = v["strict"].as_bool() {
+                        let sites: Vec<String> = v["sites"].as_array()
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_lowercase())).collect())
+                            .unwrap_or_default();
+                        let cur = strict_sites_applied();
+                        let need = match (&cur, want_strict) {
+                            (Some(c), true) => *c != sites,
+                            (None, true) => true,
+                            (Some(_), false) => true,
+                            (None, false) => false,
+                        };
+                        if need {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                if want_strict { apply_strict_sites(&sites) } else { remove_strict_sites() }
+                            }).await;
+                            write_log(&format!("SYNC: faqat ruxsat saytlar={}", want_strict));
+                        }
+                    }
+
                     // Eski master "whitelist" yubormaydi — unda tegmaymiz
                     if let Some(arr) = v["whitelist"].as_array() {
                         let mut wanted: HashSet<String> = system_processes().iter()
@@ -194,8 +214,7 @@ async fn main() {
 
     if exe == target {
         if resolve_instances("Slave.exe") {
-            write_log("Another Slave.exe already running. Exiting.");
-            return;
+            return; // allaqachon ishlayapti (qo'riqchi har daqiqada tekshiradi)
         }
         unfreeze_on_start();
         // Oddiy (admin bo'lmagan) hisobda: hosts, registry, firewall, blok ishlamaydi
