@@ -69,7 +69,8 @@ async fn register_loop(
             .json(&serde_json::json!({
                 "ip": current_ip,
                 "mac": mac,
-                "hostname": hostname
+                "hostname": hostname,
+                "blocked": input_block_active(),
             }))
             .send().await;
 
@@ -88,6 +89,7 @@ async fn register_loop(
                         changed
                     };
                     if mon_changed {
+                        save_monitor_flag(want_mon);
                         write_log(&format!("SYNC: monitor={}", want_mon));
                     }
 
@@ -100,6 +102,16 @@ async fn register_loop(
                         let (w2, e2, x2) = (wl.clone(), en.clone(), exam.clone());
                         let _ = tokio::task::spawn_blocking(move || apply_command(&cx, &w2, &e2, &x2)).await;
                         write_log(&format!("SYNC: exam={}", want_exam));
+                    }
+
+                    // Nazorat rejimi (eski master "mode" yubormaydi — tegmaymiz)
+                    if let Some(mode) = v["mode"].as_str() {
+                        let want = if mode == "soft" {
+                            Some(v["blacklist"].as_array()
+                                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_lowercase())).collect())
+                                .unwrap_or_default())
+                        } else { None };
+                        set_soft_block(want);
                     }
 
                     // Faqat ruxsat etilgan saytlar (eski master "strict" yubormaydi — tegmaymiz)
@@ -243,7 +255,9 @@ async fn main() {
 
         let wl = Arc::new(Mutex::new(load_whitelist()));
         tokio::task::spawn_blocking(|| { let _ = refresh_program_list(); });
-        let en = Arc::new(Mutex::new(false));
+        // Oxirgi nazorat holati (master hali ulanmagan bo'lsa ham ishlaydi)
+        let en = Arc::new(Mutex::new(load_monitor_flag()));
+        if *en.lock().unwrap() { write_log("Nazorat: oxirgi holat tiklandi (YOQIQ)"); }
         // Kompyuter imtihon paytida o'chirilgan bo'lsa, bloklar hali turibdi —
         // master bilan tenglashganda kerak bo'lsa olib tashlanadi
         let exam = Arc::new(Mutex::new(exam_artifacts_present()));
@@ -256,6 +270,26 @@ async fn main() {
             let host_c = hostname.clone();
             let (wl_r, en_r, ex_r) = (wl.clone(), en.clone(), exam.clone());
             tokio::spawn(async move { register_loop(my_ip, mac_c, host_c, m, sec, wl_r, en_r, ex_r).await });
+
+            // Hodisalarni master'ga (har 3 soniyada; master javob bermasa — keyinroq)
+            let sec_ev = secret.clone();
+            tokio::spawn(async move {
+                let cl = reqwest::Client::builder().timeout(Duration::from_secs(5)).build().unwrap();
+                loop {
+                    sleep(Duration::from_secs(3)).await;
+                    let ev = take_events();
+                    if ev.is_empty() { continue; }
+                    let master = current_master().lock().unwrap().clone();
+                    if master.is_empty() { return_events(ev); continue; }
+                    let ip = local_ip_address::local_ip().map(|i| i.to_string()).unwrap_or_default();
+                    let ok = cl.post(format!("http://{}:{}/event", master, MASTER_PORT))
+                        .header("X-Secret", &sec_ev)
+                        .json(&serde_json::json!({ "ip": ip, "events": ev }))
+                        .send().await
+                        .map(|r| r.status().is_success()).unwrap_or(false);
+                    if !ok { return_events(ev); }
+                }
+            });
         }
 
         let w1=wl.clone(); let e1=en.clone();

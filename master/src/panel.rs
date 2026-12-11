@@ -351,6 +351,58 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(resp.unwrap_or_default())
         });
 
+    // Taqiq ro'yxati: {"cats": ["games", ...], "custom": "game.exe\nroblox"}
+    let blocklist = warp::post()
+        .and(warp::path!("api" / "blocklist"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .and_then(|body: serde_json::Value| async move {
+            if let Some(a) = body["cats"].as_array() {
+                rooms::set_cats(a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect());
+            }
+            let n = match body["custom"].as_str() {
+                Some(t) => rooms::set_custom_block_text(t).len(),
+                None => rooms::custom_block().len(),
+            };
+            rooms::apply_mode_on_master();
+            Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({
+                "ok": true,
+                "text": format!("Saqlandi: {} ta taqiqlangan nom. Kompyuterlarda 30 soniyada kuchga kiradi.", rooms::blacklist().len().max(n))
+            })))
+        });
+
+    // Ssenariy: {"name": "lesson" | "exam" | "end"}
+    let scenario = warp::post()
+        .and(warp::path!("api" / "scenario"))
+        .and(auth())
+        .and(warp::body::json::<serde_json::Value>())
+        .and(st_f.clone())
+        .and_then(|body: serde_json::Value, st: Arc<AppState>| async move {
+            let name = body["name"].as_str().unwrap_or("").to_string();
+            if !matches!(name.as_str(), "lesson" | "exam" | "end") {
+                return Ok::<_, warp::Rejection>(warp::reply::json(&serde_json::json!({"ok": false, "text": "Noma'lum ssenariy"})));
+            }
+            let text = run_scenario(&st, &name).await;
+            Ok(warp::reply::json(&serde_json::json!({"ok": true, "text": text})))
+        });
+
+    // Hodisalar (ko'proq): /api/events?n=100
+    let evlist = warp::get()
+        .and(warp::path!("api" / "events"))
+        .and(auth())
+        .and(warp::query::<HashMap<String, String>>())
+        .and(st_f.clone())
+        .and_then(|q: HashMap<String, String>, st: Arc<AppState>| async move {
+            let n = q.get("n").and_then(|v| v.parse::<usize>().ok()).unwrap_or(100).min(300);
+            let map = st.slaves.lock().unwrap().clone();
+            let list: Vec<serde_json::Value> = events::recent(n).iter().map(|e| serde_json::json!({
+                "time": events::time_str(e.t), "kind": e.kind, "icon": events::icon(&e.kind),
+                "who": if e.kind == "dars" { String::new() } else { pc_label(&map, &st.config.self_ip, &e.ip) },
+                "text": e.text,
+            })).collect();
+            Ok::<_, warp::Rejection>(warp::reply::json(&list))
+        });
+
     let scan = warp::post()
         .and(warp::path!("api" / "scan"))
         .and(auth())
@@ -359,34 +411,12 @@ pub fn routes(st: Arc<AppState>)
             Ok::<_, warp::Rejection>(warp::reply::json(&api_scan(&st).await))
         });
 
-    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update).or(sites).or(screen)
+    page.or(state).or(cmd).or(name).or(file).or(scan).or(room).or(identify).or(uninstall).or(update).or(sites).or(screen).or(blocklist).or(scenario).or(evlist)
 }
 
 // ---------------------------------------------
 // API ishlovchilari
 // ---------------------------------------------
-
-async fn ping_all(st: &AppState, ips: &[String]) -> HashSet<String> {
-    let mut online: HashSet<String> = HashSet::new();
-    online.insert(st.config.self_ip.clone());
-    let cl = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(700)).build().unwrap();
-    let mut set = tokio::task::JoinSet::new();
-    for ip in ips {
-        if *ip == st.config.self_ip { continue; }
-        let (ip, cl, sec) = (ip.clone(), cl.clone(), st.config.http_secret.clone());
-        set.spawn(async move {
-            let ok = cl.get(format!("http://{}:{}/ping", ip, MASTER_PORT))
-                .header("X-Secret", &sec).send().await
-                .map(|r| r.status().is_success()).unwrap_or(false);
-            (ip, ok)
-        });
-    }
-    while let Some(res) = set.join_next().await {
-        if let Ok((ip, true)) = res { online.insert(ip); }
-    }
-    online
-}
 
 async fn api_state(st: &AppState) -> serde_json::Value {
     let c = &st.config;
@@ -395,16 +425,28 @@ async fn api_state(st: &AppState) -> serde_json::Value {
     ips.sort_by_key(|ip| ip_key(ip));
     // master birinchi
     ips.sort_by_key(|ip| if *ip == c.self_ip { 0 } else { 1 });
-    let online = ping_all(st, &ips).await;
-
     let pcs: Vec<serde_json::Value> = ips.iter().map(|ip| serde_json::json!({
         "ip": ip,
         "name": pc_label(&map, &c.self_ip, ip),
         "host": windows_name(ip),
-        "online": online.contains(ip),
+        "online": events::online(ip, &c.self_ip),
         "master": *ip == c.self_ip,
         "room": rooms::room_of(ip),
+        "blocked": events::is_blocked(ip),
+        "warn": events::warn(ip),
     })).collect();
+
+    let evs: Vec<serde_json::Value> = events::recent(12).iter().map(|e| serde_json::json!({
+        "time": events::time_str(e.t), "kind": e.kind, "icon": events::icon(&e.kind),
+        "who": if e.kind == "dars" { String::new() } else { pc_label(&map, &c.self_ip, &e.ip) },
+        "text": e.text,
+    })).collect();
+    let mut room_counts = [0usize; 3];
+    for ip in &ips {
+        if *ip == c.self_ip { continue; }
+        room_counts[0] += 1;
+        room_counts[rooms::eff_room(ip) as usize] += 1;
+    }
 
     let progs = load_program_list();
     let w = st.wl.lock().unwrap().clone();
@@ -415,9 +457,19 @@ async fn api_state(st: &AppState) -> serde_json::Value {
     serde_json::json!({
         // tanlangan xona(lar)ning holati
         "room_sel": rooms::selected(),
+        "room_counts": room_counts,
+        "today": events::today_closed(),
+        "events": evs,
+        "master_name": pc_name(),
+        "master_ip": c.self_ip,
         "monitor": rooms::sel_monitor(),
         "exam": rooms::sel_exam(),
         "strict": rooms::sel_strict(),
+        "soft": rooms::sel_soft(),
+        "cats": BLOCK_CATEGORIES.iter().map(|(id, title, items)| serde_json::json!({
+            "id": id, "title": title, "on": rooms::cats().iter().any(|c| c == id), "n": items.len(),
+        })).collect::<Vec<_>>(),
+        "custom": rooms::custom_block(),
         "sites": rooms::sites(),
         "vol": *st.vol.lock().unwrap(),
         "sleep": *st.sleep.lock().unwrap(),
@@ -439,6 +491,8 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
     let cmd = match action.as_str() {
         "strict_on" => rooms::strict_cmd(true),
         "strict_off" => rooms::strict_cmd(false),
+        "mode_soft" => rooms::mode_cmd(true),
+        "mode_strict" => rooms::mode_cmd(false),
         _ => SlaveCommand {
             action: action.clone(),
             program: body["program"].as_str().map(|s| s.to_string()),
@@ -489,6 +543,8 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
                 .map(|r| r.status().is_success())
                 .unwrap_or(false)
         };
+        if ok && action == "block_input_on" { events::set_blocked(&target, true); }
+        if ok && action == "block_input_off" { events::set_blocked(&target, false); }
         serde_json::json!({"ok": ok, "text": if ok { "Bajarildi" } else { "Kompyuter javob bermadi" }})
     }
 }

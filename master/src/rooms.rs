@@ -31,7 +31,19 @@ pub struct Rooms {
     /// Ruxsat etilgan saytlar (ikkala xona uchun umumiy)
     #[serde(default = "default_sites")]
     pub sites: Vec<String>,
+    /// Nazorat rejimi: true — yumshoq (faqat taqiqlanganlar yopiladi), false — qattiq
+    #[serde(default = "default_soft")]
+    pub soft: [bool; 3],
+    /// Yoqilgan taqiq toifalari (ikkala xona uchun umumiy)
+    #[serde(default = "default_cats")]
+    pub cats: Vec<String>,
+    /// O'qituvchi qo'shgan taqiqlangan dasturlar
+    #[serde(default)]
+    pub custom_block: Vec<String>,
 }
+
+fn default_soft() -> [bool; 3] { [true; 3] }
+fn default_cats() -> Vec<String> { BLOCK_CATEGORIES.iter().map(|(id, _, _)| id.to_string()).collect() }
 
 fn default_sites() -> Vec<String> {
     vec!["emaktab.uz".into(), "google.com/recaptcha".into(), "recaptcha.net".into()]
@@ -53,6 +65,8 @@ fn save(r: &Rooms) {
     }
 }
 
+pub fn master() -> String { master_ip().to_string() }
+
 fn master_ip() -> &'static str {
     MASTER_IP.get().map(|s| s.as_str()).unwrap_or("")
 }
@@ -62,7 +76,10 @@ pub fn init(master: &str, exam0: bool, monitor0: bool) {
     let _ = MASTER_IP.set(master.to_string());
     let r: Rooms = fs::read_to_string(rooms_path()).ok()
         .and_then(|c| serde_json::from_str(&c).ok())
-        .unwrap_or_else(|| Rooms { exam: [exam0; 3], monitor: [monitor0; 3], sites: default_sites(), ..Default::default() });
+        .unwrap_or_else(|| Rooms {
+            exam: [exam0; 3], monitor: [monitor0; 3], sites: default_sites(),
+            soft: default_soft(), cats: default_cats(), ..Default::default()
+        });
     *rooms().lock().unwrap() = r;
 }
 
@@ -136,11 +153,85 @@ pub fn note_action(action: &str) {
             "exam_off" => { r.exam[i] = false; changed = true; }
             "full_reset_now" => { r.exam[i] = false; r.strict[i] = false; changed = true; }
             "strict_on" => { r.strict[i] = true; changed = true; }
+            "mode_soft" => { r.soft[i] = true; changed = true; }
+            "mode_strict" => { r.soft[i] = false; changed = true; }
             "strict_off" => { r.strict[i] = false; changed = true; }
             _ => {}
         }
     }
     if changed { save(&r); }
+}
+
+/// Tanlangan xona(lar)da yumshoq rejimmi
+pub fn sel_soft() -> bool {
+    let rs = sel_rooms();
+    let r = rooms().lock().unwrap();
+    rs.iter().all(|&i| r.soft[i])
+}
+
+pub fn room_soft(ip: &str) -> bool {
+    let i = eff_room(ip) as usize;
+    rooms().lock().unwrap().soft[i]
+}
+
+/// Yumshoq rejimdagi to'liq taqiq ro'yxati: yoqilgan toifalar + o'qituvchi qo'shganlari
+pub fn blacklist() -> Vec<String> {
+    let r = rooms().lock().unwrap();
+    let mut v: Vec<String> = Vec::new();
+    for (id, _, items) in BLOCK_CATEGORIES {
+        if r.cats.iter().any(|c| c == id) {
+            v.extend(items.iter().map(|s| s.to_string()));
+        }
+    }
+    for c in &r.custom_block {
+        if !v.contains(c) { v.push(c.clone()); }
+    }
+    v
+}
+
+pub fn cats() -> Vec<String> { rooms().lock().unwrap().cats.clone() }
+pub fn custom_block() -> Vec<String> { rooms().lock().unwrap().custom_block.clone() }
+
+pub fn toggle_cat(id: &str) {
+    let mut r = rooms().lock().unwrap();
+    if let Some(pos) = r.cats.iter().position(|c| c == id) { r.cats.remove(pos); }
+    else { r.cats.push(id.to_string()); }
+    save(&r);
+}
+
+pub fn set_cats(list: Vec<String>) {
+    let mut r = rooms().lock().unwrap();
+    r.cats = list;
+    save(&r);
+}
+
+/// Matndan dastur nomlari: har qatorda bittasi ("o'yin.exe" yoki nom qismi "roblox")
+pub fn set_custom_block_text(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for line in text.split(|c| c == '\n' || c == ',') {
+        let s = line.trim().trim_matches('"').to_lowercase();
+        if s.len() >= 3 && !v.contains(&s) { v.push(s); }
+    }
+    v.truncate(100);
+    let mut r = rooms().lock().unwrap();
+    r.custom_block = v.clone();
+    save(&r);
+    v
+}
+
+/// Rejim buyrug'i (yumshoqda — taqiq ro'yxati bilan)
+pub fn mode_cmd(soft: bool) -> SlaveCommand {
+    SlaveCommand {
+        action: if soft { "mode_soft".into() } else { "mode_strict".into() },
+        program: if soft { Some(blacklist().join("\n")) } else { None },
+        value: None,
+    }
+}
+
+/// Toifa yoki ro'yxat o'zgarganda — master'ning o'zida darhol (slave'lar 30 soniyada oladi)
+pub fn apply_mode_on_master() {
+    let ip = master_ip().to_string();
+    set_soft_block(if room_soft(&ip) { Some(blacklist()) } else { None });
 }
 
 pub fn sel_strict() -> bool {

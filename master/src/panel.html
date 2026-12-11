@@ -6,32 +6,123 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root {
-    --bg: #f3f5f8; --card: #fff; --text: #1d2433; --muted: #6b7385; --line: #e3e7ee;
-    --blue: #2f6fed; --green: #1f9d55; --red: #d64545; --orange: #e08a1e; --soft: #eef3ff;
+    --bg: #f3f5f9; --card: #fff; --text: #141a26; --muted: #6a7387; --line: #e6e9f0; --soft: #edf0f5;
+    --blue: #3366ff; --green: #16a34a; --red: #e5484d; --amber: #f59e0b; --violet: #7c3aed;
+    --side1: #121826; --side2: #171f33; --hdr: rgba(255,255,255,.9);
+  }
+  [data-theme=dark] {
+    --bg: #0f1420; --card: #171e2d; --text: #e6eaf2; --muted: #8b95a9; --line: #263044; --soft: #1f2839;
+    --hdr: rgba(23,30,45,.95);
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; align-items: center; gap: 14px; padding: 12px 20px; background: #1d2433; color: #fff; position: sticky; top: 0; z-index: 5; }
-  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  header .stat { font-size: 13px; opacity: .85; }
-  header .sp { flex: 1; }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #9aa3b5; margin-right: 5px; vertical-align: middle; }
-  .dot.on { background: #33c26b; } .dot.off { background: #c9ced8; }
-  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 20px 40px; max-width: 1400px; margin: 0 auto; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  .card h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
-  .card h2 .hint { font-weight: 400; font-size: 12px; color: var(--muted); }
-  .wide { grid-column: 1 / -1; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
-  .row .lbl { width: 120px; color: var(--muted); font-size: 13px; }
-  button { font: inherit; border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 6px 12px; cursor: pointer; color: var(--text); }
-  button:hover { background: var(--soft); border-color: #c6d4f5; }
+  body { margin: 0; font: 13.5px/1.45 "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: #b9c9f2; }
   button:disabled { opacity: .5; cursor: wait; }
-  button.pri { background: var(--blue); color: #fff; border-color: var(--blue); }
-  button.danger { color: var(--red); border-color: #f0c9c9; }
-  button.danger:hover { background: #fdeeee; }
-  button.sel { background: var(--blue); color: #fff; border-color: var(--blue); }
-  .toggle { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+  button.pri { background: var(--blue); border-color: var(--blue); color: #fff; }
+  button.danger { color: var(--red); border-color: rgba(229,72,77,.35); }
+  button.sel { background: var(--blue); border-color: var(--blue); color: #fff; }
+  input[type=text], select, textarea { background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; }
+  textarea { width: 100%; resize: vertical; }
+  .muted { color: var(--muted); }
+
+  aside { width: 224px; flex: none; background: linear-gradient(180deg, var(--side1), var(--side2)); color: #aab3c7; display: flex; flex-direction: column; padding: 18px 12px; }
+  .logo { display: flex; align-items: center; gap: 10px; padding: 0 8px 20px; }
+  .logo i { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg, #3366ff, #7c3aed); display: grid; place-items: center; font-style: normal; font-size: 18px; flex: none; }
+  .logo b { color: #fff; font-size: 15px; line-height: 1.15; } .logo small { display: block; color: #7d879c; font-weight: 400; font-size: 11px; }
+  .sec { font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: #5d677d; padding: 12px 12px 6px; }
+  nav a { display: flex; gap: 11px; align-items: center; padding: 9px 12px; border-radius: 9px; color: #aab3c7; margin-bottom: 2px; position: relative; cursor: pointer; user-select: none; }
+  nav a:hover { background: rgba(255,255,255,.05); }
+  nav a.on { background: rgba(51,102,255,.18); color: #fff; }
+  nav a.on::before { content: ""; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: #3366ff; }
+  nav a .n { margin-left: auto; font-size: 11px; background: rgba(255,255,255,.08); border-radius: 10px; padding: 1px 8px; }
+  nav a .n.r { background: var(--red); color: #fff; }
+  .grow { flex: 1; }
+  .me { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,.05); font-size: 12px; }
+  .me i { width: 30px; height: 30px; border-radius: 50%; background: #2a3550; display: grid; place-items: center; font-style: normal; flex: none; }
+  .me b { color: #fff; }
+  .me .th { margin-left: auto; cursor: pointer; font-size: 16px; }
+
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 24px; background: var(--hdr); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 19px; margin: 0; font-weight: 650; min-width: 120px; }
+  .tabs { display: flex; background: var(--soft); border-radius: 10px; padding: 3px; }
+  .tabs button { border: 0; background: transparent; padding: 6px 14px; border-radius: 8px; font-weight: 500; color: var(--muted); }
+  .tabs button em { font-style: normal; font-size: 11px; opacity: .7; margin-left: 4px; }
+  .tabs button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(16,24,40,.12); }
+  .search { flex: 1; max-width: 300px; margin-left: auto; }
+  .search input { width: 100%; background: var(--soft); border: 0; }
+  .chip { font-size: 12px; padding: 6px 11px; border-radius: 20px; background: rgba(22,163,74,.12); color: var(--green); font-weight: 600; white-space: nowrap; }
+  .page { display: none; flex: 1; overflow: auto; padding: 18px 24px 40px; }
+  .page.on { display: block; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+  .card h2 { font-size: 15px; margin: 0 0 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .card h2 .hint { font-weight: 400; font-size: 12px; color: var(--muted); }
+  .card h2 .sp { flex: 1; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .row .lbl { width: 130px; color: var(--muted); font-size: 13px; }
+
+  .home { display: flex; gap: 18px; align-items: flex-start; }
+  .home .col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .home .side { width: 300px; flex: none; display: flex; flex-direction: column; gap: 16px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 15px; }
+  .stat small { color: var(--muted); } .stat .v { font-size: 21px; font-weight: 650; margin-top: 3px; }
+  .meter { height: 5px; border-radius: 5px; background: var(--soft); margin-top: 8px; overflow: hidden; }
+  .meter i { display: block; height: 100%; border-radius: 5px; background: var(--green); transition: width .3s; }
+  .scen { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .sc { border: 0; border-radius: 14px; padding: 14px 16px; color: #fff; display: flex; gap: 12px; align-items: center; text-align: left; box-shadow: 0 6px 16px -8px rgba(0,0,0,.4); position: relative; }
+  .sc:hover { filter: brightness(1.06); }
+  .sc i { width: 40px; height: 40px; border-radius: 12px; background: rgba(255,255,255,.18); display: grid; place-items: center; font-style: normal; font-size: 19px; flex: none; }
+  .sc b { font-size: 15px; display: block; } .sc small { opacity: .85; font-size: 12px; }
+  .sc.act::after { content: "● Faol"; position: absolute; top: 9px; right: 11px; font-size: 11px; background: rgba(255,255,255,.22); padding: 2px 8px; border-radius: 10px; }
+  .s1 { background: linear-gradient(135deg, #2f5fe8, #5b8cff); } .s2 { background: linear-gradient(135deg, #6d28d9, #a26bff); } .s3 { background: linear-gradient(135deg, #2c3447, #4b5670); }
+
+  .seg { display: flex; background: var(--soft); border-radius: 8px; padding: 2px; }
+  .seg button { border: 0; background: transparent; padding: 4px 10px; border-radius: 6px; color: var(--muted); font-size: 12.5px; }
+  .seg button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  .grid.big { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  .pc { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--card); cursor: pointer; transition: box-shadow .15s, border-color .15s; }
+  .pc:hover { border-color: #b9c9f2; }
+  .pc.chk { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(51,102,255,.18); }
+  .pc.off { opacity: .6; }
+  .scr { aspect-ratio: 16 / 10; position: relative; overflow: hidden; background: #1d2433; display: grid; place-items: center; color: #8a93a6; font-size: 12px; }
+  .scr img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .pc.off .scr { background: var(--soft); }
+  .cb { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; border-radius: 6px; background: rgba(255,255,255,.95); border: 1px solid #c9cfd9; display: grid; place-items: center; color: #fff; font-size: 12px; z-index: 2; flex: none; }
+  .pc.chk .cb { background: var(--blue); border-color: var(--blue); }
+  .badges { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; z-index: 2; }
+  .badges span { font-size: 10.5px; font-weight: 600; background: rgba(20,25,40,.8); color: #fff; padding: 2px 7px; border-radius: 6px; }
+  .badges .red { background: var(--red); } .badges .vio { background: var(--violet); } .badges .amb { background: var(--amber); }
+  .cap { display: flex; align-items: center; gap: 7px; padding: 8px 10px; min-width: 0; }
+  .cap b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cap small { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 3px rgba(34,197,94,.18); flex: none; }
+  .dot.off { background: #b8bec9; box-shadow: none; }
+  .listv { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  .listv .pc { display: flex; align-items: center; }
+  .listv .cap { flex: 1; padding: 10px 12px; }
+  .listv .cbl { position: static; margin-left: 10px; }
+
+  .selbar { position: sticky; bottom: 0; margin-top: 12px; background: #141a26; color: #fff; border-radius: 12px; padding: 9px 12px; display: none; gap: 7px; align-items: center; z-index: 5; flex-wrap: wrap; }
+  .selbar.on { display: flex; }
+  .selbar button { border: 0; background: #273049; color: #fff; padding: 6px 11px; font-size: 12.5px; }
+  .selbar button.d { background: #3b1d24; color: #ff9a9f; }
+
+  .feed .it { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .feed .it:last-child { border: 0; }
+  .feed .ic { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; font-size: 14px; background: var(--soft); }
+  .feed .ic.taqiq, .feed .ic.blok { background: rgba(229,72,77,.12); } .feed .ic.niqob { background: rgba(124,58,237,.12); }
+  .feed .ic.dars { background: rgba(22,163,74,.12); } .feed .ic.imtihon { background: rgba(245,158,11,.14); }
+  .feed .t { font-size: 12.5px; min-width: 0; } .feed .tm { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+  .quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .quick button { padding: 10px 6px; border-radius: 10px; }
+
+  .toggle { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; gap: 10px; }
   .toggle b { display: block; } .toggle small { color: var(--muted); }
   .sw { position: relative; width: 44px; height: 24px; flex: none; cursor: pointer; }
   .sw input { display: none; }
@@ -39,224 +130,263 @@
   .sw span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: .2s; }
   .sw input:checked + span { background: var(--green); }
   .sw input:checked + span::after { left: 23px; }
-  .pcs { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
-  .pc { border: 1px solid var(--line); border-radius: 8px; padding: 10px; cursor: pointer; background: #fafbfd; }
-  .pc:hover { border-color: #b9c9f2; }
-  .pc.offline { opacity: .55; }
-  .pc .nm { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pc .ip { color: var(--muted); font-size: 12px; }
-  .rooms { display: flex; gap: 4px; background: rgba(255,255,255,.1); padding: 3px; border-radius: 8px; }
-  .rooms button { background: transparent; color: #fff; border: 0; padding: 5px 12px; }
-  .rooms button:hover { background: rgba(255,255,255,.15); }
-  .rooms button.sel { background: #fff; color: #1d2433; }
-  .rtag { font-size: 11px; background: #eef0f4; color: #4a5263; border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
-  .rtag.none { background: #fff3e0; color: #b4690e; }
-  .tag { font-size: 11px; background: #e8eefc; color: var(--blue); border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
-  .progs { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
-  .prog { display: flex; align-items: center; justify-content: space-between; padding: 7px 12px; border-bottom: 1px solid var(--line); }
-  .prog:last-child { border-bottom: 0; }
-  .prog .ex { color: var(--muted); font-size: 12px; }
-  input[type=text], select { font: inherit; padding: 6px 9px; border: 1px solid var(--line); border-radius: 7px; background: #fff; }
-  .drop { border: 2px dashed #c6d4f5; border-radius: 10px; padding: 22px; text-align: center; color: var(--muted); cursor: pointer; }
-  .drop.over { background: var(--soft); border-color: var(--blue); color: var(--blue); }
-  #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 20; }
-  .toast { background: #1d2433; color: #fff; padding: 10px 14px; border-radius: 8px; max-width: 380px; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
-  .toast.err { background: var(--red); }
-  .modal-bg { position: fixed; inset: 0; background: rgba(20,25,40,.45); display: none; align-items: center; justify-content: center; z-index: 10; }
+  .sub { margin: -2px 0 10px 12px; }
+  .cats { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: 13px; margin-bottom: 8px; }
+  .cats label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+
+  .progs { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .prog { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .prog:last-child { border-bottom: 0; } .prog .ex { color: var(--muted); font-size: 12px; }
+  .drop { border: 2px dashed #c6d4f5; border-radius: 12px; padding: 34px; text-align: center; color: var(--muted); cursor: pointer; }
+  .drop.over { background: rgba(51,102,255,.08); border-color: var(--blue); color: var(--blue); }
+
+  .modal-bg { position: fixed; inset: 0; background: rgba(10,14,24,.5); display: none; align-items: center; justify-content: center; z-index: 20; }
   .modal-bg.show { display: flex; }
-  .modal { background: #fff; border-radius: 12px; padding: 18px 20px; width: 420px; max-width: 94vw; }
-  .modal h3 { margin: 0 0 4px; font-size: 17px; }
-  .modal .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
-  .modal .grp { font-size: 12px; color: var(--muted); margin: 10px 0 6px; }
-  .muted { color: var(--muted); }
-  #lost { display: none; position: fixed; inset: 0; background: rgba(243,245,248,.96); z-index: 30; align-items: center; justify-content: center; text-align: center; font-size: 16px; }
-  #lost.show { display: flex; }
-  .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
-  .shot { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fafbfd; cursor: pointer; }
-  .shot:hover { border-color: #b9c9f2; }
-  .shot .img { aspect-ratio: 16 / 9; background: #1d2433; display: flex; align-items: center; justify-content: center; color: #8a93a6; font-size: 12px; }
-  .shot img { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .shot .cap { padding: 5px 8px; font-size: 12px; display: flex; justify-content: space-between; }
-  #viewer { position: fixed; inset: 0; background: rgba(10,12,20,.92); display: none; flex-direction: column; z-index: 15; }
+  .modal { background: var(--card); border-radius: 14px; padding: 18px 20px; width: 470px; max-width: 94vw; max-height: 92vh; overflow: auto; }
+  .modal h3 { margin: 0 0 4px; font-size: 17px; } .modal .subt { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .modal .grp { font-size: 12px; color: var(--muted); margin: 12px 0 6px; }
+  #viewer { position: fixed; inset: 0; background: rgba(8,10,16,.94); display: none; flex-direction: column; z-index: 25; }
   #viewer.show { display: flex; }
   #viewer .bar { display: flex; gap: 8px; align-items: center; padding: 10px 16px; color: #fff; }
-  #viewer .bar b { font-size: 15px; }
-  #viewer .bar .sp { flex: 1; }
+  #viewer .bar button { background: #1f2738; border-color: #2c3750; color: #fff; }
   #viewer .stage { flex: 1; display: flex; align-items: center; justify-content: center; padding: 0 16px 16px; min-height: 0; }
-  #viewer .stage img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; background: #000; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  #viewer img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; background: #000; }
+  #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 30; }
+  .toast { background: #141a26; color: #fff; padding: 10px 14px; border-radius: 10px; max-width: 420px; box-shadow: 0 6px 20px rgba(0,0,0,.25); white-space: pre-line; }
+  .toast.err { background: var(--red); }
+  #lost { display: none; position: fixed; inset: 0; background: rgba(243,245,249,.96); z-index: 40; align-items: center; justify-content: center; text-align: center; font-size: 16px; color: #141a26; }
+  #lost.show { display: flex; }
+  @media (max-width: 1100px) { .home { flex-direction: column; } .home .side { width: 100%; } .stats { grid-template-columns: repeat(2, 1fr); } .two { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
-<header>
-  <h1>🏫 Classroom Control</h1>
-  <div class="rooms" id="roomTabs">
-    <button data-r="0" onclick="selRoom(0)">Hammasi</button>
-    <button data-r="1" onclick="selRoom(1)">1-xona</button>
-    <button data-r="2" onclick="selRoom(2)">2-xona</button>
-  </div>
-  <span class="stat" id="hdrPcs">…</span>
-  <span class="stat" id="hdrVol"></span>
-  <span class="sp"></span>
-  <span class="stat" id="hdrUpd"></span>
-  <button onclick="refresh()" title="Yangilash">🔄</button>
-</header>
+<aside>
+  <div class="logo"><i>🏫</i><b>Classroom Control<small>Informatika xonalari</small></b></div>
+  <nav id="nav">
+    <div class="sec">Boshqaruv</div>
+    <a data-p="home" class="on">🏠 Asosiy</a>
+    <a data-p="pcs">🖥 Kompyuterlar <span class="n" id="nPcs">0</span></a>
+    <a data-p="screens">📺 Ekranlar</a>
+    <a data-p="protect">🛡 Himoya <span class="n r" id="nEv" style="display:none">0</span></a>
+    <div class="sec">Sozlash</div>
+    <a data-p="programs">📋 Dasturlar</a>
+    <a data-p="files">📤 Fayllar</a>
+    <a data-p="settings">⚙️ Sozlamalar</a>
+  </nav>
+  <div class="grow"></div>
+  <div class="me"><i>👨‍🏫</i><div><b id="meName">—</b><br><span id="meIp"></span></div><span class="th" id="themeBtn" title="Qorong'i / yorug'">🌙</span></div>
+</aside>
 
 <main>
-  <!-- Nazorat -->
-  <section class="card">
-    <h2>🛡 Nazorat</h2>
-    <div class="toggle">
-      <div><b>👁 Dastur nazorati</b><small>Ruxsat berilmagan dasturlar yopiladi</small></div>
-      <label class="sw"><input type="checkbox" id="tMonitor" onchange="toggle(this,'on','off')"><span></span></label>
+  <header>
+    <h1 id="pTitle">Asosiy</h1>
+    <div class="tabs" id="roomTabs">
+      <button data-r="0">Hammasi<em id="rc0"></em></button>
+      <button data-r="1">1-xona<em id="rc1"></em></button>
+      <button data-r="2">2-xona<em id="rc2"></em></button>
     </div>
-    <div class="toggle">
-      <div><b>🎓 Imtihon rejimi</b><small>AI saytlar va dasturlar bloklanadi</small></div>
-      <label class="sw"><input type="checkbox" id="tExam" onchange="toggle(this,'exam_on','exam_off')"><span></span></label>
-    </div>
-    <div class="toggle">
-      <div><b>🌐 Faqat ruxsat etilgan saytlar</b><small>Imtihonda boshqa hamma sayt yopiladi</small></div>
-      <label class="sw"><input type="checkbox" id="tStrict" onchange="toggle(this,'strict_on','strict_off')"><span></span></label>
-    </div>
-    <div style="margin:-2px 0 10px 12px">
-      <textarea id="sitesBox" rows="3" style="width:100%;font:inherit;padding:6px 9px;border:1px solid var(--line);border-radius:7px" placeholder="emaktab.uz"></textarea>
-      <div class="row" style="margin:4px 0 0"><button onclick="saveSites()">💾 Saytlarni saqlash</button><span class="muted" style="font-size:12px">har qatorda bitta; subdomenlar bilan ochiladi</span></div>
-    </div>
-    <div class="toggle">
-      <div><b>🚫 O'rnatuvchi/o'yin blok</b><small>setup.exe, o'yinlar ishga tushmaydi</small></div>
-      <label class="sw"><input type="checkbox" id="tExe" onchange="toggle(this,'exe_block_on','exe_block_off')"><span></span></label>
-    </div>
-    <div class="toggle">
-      <div><b>☀️ Uxlamasin</b><small>Kompyuterlar uxlash rejimiga o'tmaydi</small></div>
-      <label class="sw"><input type="checkbox" id="tSleep" onchange="toggle(this,'sleep_off','sleep_on')"><span></span></label>
-    </div>
-    <div class="toggle">
-      <div><b>♻️ Keyingi yoqilishda tozalash</b><small>Ish stoli, yuklanmalar, brauzer tarixi</small></div>
-      <label class="sw"><input type="checkbox" id="tReset" onchange="toggle(this,'full_reset_on','full_reset_off')"><span></span></label>
+    <div class="search"><input type="text" id="q" placeholder="🔍 Kompyuter qidirish…"></div>
+    <span class="chip" id="onChip">● …</span>
+  </header>
+
+  <!-- ===== ASOSIY ===== -->
+  <section class="page on" id="p-home">
+    <div class="home">
+      <div class="col">
+        <div class="stats">
+          <div class="stat"><small>👁 Nazorat</small><div class="v" id="stMon">—</div><div class="meter"><i id="mMon"></i></div></div>
+          <div class="stat"><small>🎓 Imtihon</small><div class="v" id="stExam">—</div><div class="meter"><i id="mExam"></i></div></div>
+          <div class="stat"><small>🔒 Bloklangan</small><div class="v" id="stBlk">—</div><div class="meter"><i id="mBlk" style="background:var(--amber)"></i></div></div>
+          <div class="stat"><small>⚠️ Bugun yopildi</small><div class="v" id="stToday" style="color:var(--red)">—</div><div class="meter"><i id="mToday" style="background:var(--red)"></i></div></div>
+        </div>
+        <div class="scen">
+          <button class="sc s1" id="scLesson" onclick="scenario('lesson')"><i>▶️</i><div><b>Darsni boshlash</b><small>Nazorat (yumshoq) · ovoz o'chadi</small></div></button>
+          <button class="sc s2" id="scExam" onclick="scenario('exam')"><i>🎓</i><div><b>Imtihonni boshlash</b><small>Qattiq · faqat ruxsat saytlar · EXE blok</small></div></button>
+          <button class="sc s3" onclick="scenario('end')"><i>⏹</i><div><b>Darsni tugatish</b><small>Hammasi o'chadi · klaviatura ochiladi</small></div></button>
+        </div>
+        <div class="card">
+          <h2>🖥 Kompyuterlar
+            <div class="seg" id="viewSeg"><button data-v="scr" class="on">▦ Ekran</button><button data-v="list">☰ Ro'yxat</button></div>
+            <span class="sp"></span>
+            <button onclick="selectAll()">☑ Hammasini belgilash</button>
+          </h2>
+          <div class="grid" id="homeGrid"></div>
+          <div class="selbar" id="selbar">
+            <b id="selN">☑ 0 ta tanlandi</b><span class="grow"></span>
+            <button onclick="selAct('block_input_on')">🔒 Bloklash</button>
+            <button onclick="selAct('block_input_off')">🔓 Ochish</button>
+            <button onclick="selMsg()">💬 Xabar</button>
+            <button onclick="selFile()">📤 Fayl</button>
+            <button onclick="selAct('mute')">🔇</button>
+            <button onclick="selAct('unmute')">🔊</button>
+            <button class="d" onclick="selAct('shutdown', 'Tanlangan kompyuterlar O\'CHIRILSINMI?')">⛔ O'chirish</button>
+            <button onclick="clearSel()">✖</button>
+          </div>
+        </div>
+      </div>
+      <div class="side">
+        <div class="card feed"><h2>🔔 So'nggi hodisalar <span class="sp"></span><a class="muted" style="cursor:pointer;font-weight:400;font-size:12px" onclick="go('protect')">hammasi ›</a></h2><div id="feed"></div></div>
+        <div class="card"><h2>⚡ Tezkor</h2>
+          <div class="quick">
+            <button onclick="msgAll()">💬 Hammaga xabar</button>
+            <button onclick="toAll('mute')">🔇 Ovozsiz</button>
+            <button onclick="toAll('block_input_on', 'Klaviatura va sichqoncha bloklansinmi?\n(Bu kompyuter bloklanmaydi)')">🔒 Bloklash</button>
+            <button onclick="toAll('block_input_off')">🔓 Ochish</button>
+            <button onclick="go('files')">📤 Fayl yuborish</button>
+            <button onclick="identify()">📍 Xonani so'rash</button>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
-  <!-- Hammaga -->
-  <section class="card">
-    <h2>📢 Hammaga <span class="hint" id="allHint">barcha o'quvchi kompyuterlari</span></h2>
-    <div class="row"><span class="lbl">⌨️ Klaviatura</span>
-      <button onclick="toAll('block_input_on','Hamma kompyuterlarda klaviatura va sichqoncha bloklansinmi?\n(Bu kompyuter bloklanmaydi)')">🔒 Bloklash</button>
-      <button onclick="toAll('block_input_off')">🔓 Ochish</button>
+  <!-- ===== KOMPYUTERLAR ===== -->
+  <section class="page" id="p-pcs">
+    <div class="card">
+      <h2>🖥 Kompyuterlar <span class="hint">bosing — boshqarish · ❓ — xonasi belgilanmagan</span><span class="sp"></span>
+        <button onclick="identify()">📍 Xonani kompyuterlarda so'rash</button></h2>
+      <div class="grid listv" id="pcsGrid"></div>
     </div>
-    <div class="row"><span class="lbl">🔊 Ovoz</span>
-      <button onclick="toAll('mute')">🔇 O'chirish</button>
-      <button onclick="toAll('unmute')">🔊 Yoqish</button>
-      <button onclick="toAll('volume',null,25)">25%</button>
-      <button onclick="toAll('volume',null,50)">50%</button>
-      <button onclick="toAll('volume',null,75)">75%</button>
-      <button onclick="toAll('volume',null,100)">100%</button>
-    </div>
-    <div class="row"><span class="lbl">⚡ Quvvat</span>
-      <button class="danger" onclick="toAll('shutdown','Hamma o\'quvchi kompyuterlari 30 soniyadan keyin O\'CHIRILSINMI?')">⛔ O'chirish</button>
-      <button class="danger" onclick="toAll('restart','Hamma o\'quvchi kompyuterlari QAYTA YOQILSINMI?')">🔄 Qayta yoqish</button>
-      <button onclick="toAll('cancel')">🛑 Bekor qilish</button>
-    </div>
-    <div class="row"><span class="lbl">🧹 Tozalash</span>
-      <button class="danger" onclick="toAll('full_reset_now','Hamma o\'quvchi kompyuterlari HOZIR tozalansinmi?\nIsh stoli va yuklanmalardagi fayllar o\'chadi!')">🧹 Hozir tozalash</button>
-    </div>
-    <div class="row"><span class="lbl">🚫 EXE blok</span>
-      <span class="muted" style="font-size:12px">— 🛡 Nazorat bo'limida (yoqish/o'chirish)</span>
-    </div>
-    <div class="row"><span class="lbl">💬 Xabar</span>
-      <button onclick="msgAll()">💬 Hammaga xabar</button>
-    </div>
-    <div class="row"><span class="lbl">📦 Slave</span>
-      <button onclick="$('slaveInput').click()">📥 Yangilash (Slave.exe)</button>
-      <button class="danger" onclick="uninstallSlaves()">🗑 Barchasini o'chirish</button>
-      <input type="file" id="slaveInput" accept=".exe" style="display:none">
-    </div>
-    <p class="muted" style="margin:6px 0 0;font-size:12px">Blok, o'chirish va tozalash shu kompyuterga qo'llanmaydi. Kerak bo'lsa — pastdagi ro'yxatdan shu kompyuterni tanlang.</p>
   </section>
 
-  <!-- Kompyuterlar -->
-  <section class="card wide">
-    <h2>🖥 Kompyuterlar <span class="hint">bosing — alohida boshqarish · ❓ — xonasi belgilanmagan</span>
-      <span style="flex:1"></span><button id="identBtn" onclick="identify()">📍 Xonani kompyuterlarda so'rash</button></h2>
-    <div class="pcs" id="pcs"><span class="muted">Yuklanmoqda…</span></div>
-  </section>
-
-  <!-- Ekranlar -->
-  <section class="card wide">
-    <h2>📺 Ekranlar <span class="hint" id="shotHint">tanlangan xonadagi kompyuterlar ekrani · bosing — kattalashtirish</span>
-      <span style="flex:1"></span>
-      <select id="shotSpeed" title="Yangilanish tezligi" onchange="saveSpeed()">
-        <option value="1000">⚡ har 1 soniyada</option>
-        <option value="2000">har 2 soniyada</option>
-        <option value="3000">har 3 soniyada</option>
-        <option value="5000">har 5 soniyada (tarmoq sekin bo'lsa)</option>
-      </select>
-      <button id="shotBtn" class="pri" onclick="toggleShots()">▶ Ko'rishni boshlash</button></h2>
-    <div class="shots" id="shots"><span class="muted">"Ko'rishni boshlash" ni bosing. Ekranlar faqat shu bo'lim yoqiq turganda olinadi.</span></div>
-  </section>
-
-  <!-- Dasturlar -->
-  <section class="card">
-    <h2>📋 Dasturlar <span class="hint" id="progCount"></span> <span class="hint">· ikkala xona uchun umumiy</span></h2>
-    <div class="row">
-      <input type="text" id="progFilter" placeholder="🔍 Qidirish…" oninput="renderProgs()" style="flex:1">
-      <button onclick="toAll('allowall','Hamma dasturlarga ruxsat berilsinmi?')">✅ Hammasi</button>
-      <button onclick="toAll('denyall','Hamma dasturlar bloklansinmi?')">🚫 Hech biri</button>
-      <button id="scanBtn" onclick="scan()">🔍 Qidirish</button>
+  <!-- ===== EKRANLAR ===== -->
+  <section class="page" id="p-screens">
+    <div class="card">
+      <h2>📺 Ekranlar <span class="hint">o'quvchi kompyuterlari · bosing — kattalashtirish</span><span class="sp"></span>
+        <select id="shotSpeed" onchange="saveSpeed()">
+          <option value="1000">⚡ har 1 soniyada</option>
+          <option value="2000">har 2 soniyada</option>
+          <option value="3000">har 3 soniyada</option>
+          <option value="5000">har 5 soniyada</option>
+        </select></h2>
+      <div class="grid big" id="scrGrid"></div>
     </div>
-    <div class="progs" id="progs"></div>
   </section>
 
-  <!-- Fayl -->
-  <section class="card">
-    <h2>📤 Fayl yuborish <span class="hint">50 MB gacha — ish stoliga tushadi</span></h2>
-    <div class="row"><span class="lbl">Kimga</span><select id="fileTarget" style="flex:1"></select></div>
-    <div class="drop" id="drop">Faylni shu yerga tashlang yoki bosib tanlang
-      <input type="file" id="fileInput" multiple style="display:none">
+  <!-- ===== HIMOYA ===== -->
+  <section class="page" id="p-protect">
+    <div class="two">
+      <div class="card">
+        <h2>🛡 Himoya <span class="hint" id="protHint"></span></h2>
+        <div class="toggle"><div><b>👁 Dastur nazorati</b><small>Yoqilganda — quyidagi rejim bo'yicha dasturlar yopiladi</small></div>
+          <label class="sw"><input type="checkbox" id="tMonitor" onchange="toggle(this,'on','off')"><span></span></label></div>
+        <div class="sub">
+          <div class="row"><div class="seg"><button id="mSoft" onclick="setMode(true)">🟢 Yumshoq — taqiqlanganlar yopiladi</button><button id="mStrict" onclick="setMode(false)">🔴 Qattiq — faqat ruxsat berilganlar</button></div></div>
+          <div id="softBox">
+            <div class="cats" id="cats"></div>
+            <textarea id="customBox" rows="2" placeholder="O'zim qo'shadigan taqiqlar: game.exe yoki roblox (har qatorda bitta)"></textarea>
+            <div class="row" style="margin:6px 0 0"><button onclick="saveBlock()">💾 Taqiqlarni saqlash</button></div>
+          </div>
+        </div>
+        <div class="toggle"><div><b>🎓 Imtihon rejimi</b><small>AI saytlar bloklanadi, brauzerdan boshqa oynalar yig'iladi</small></div>
+          <label class="sw"><input type="checkbox" id="tExam" onchange="toggle(this,'exam_on','exam_off')"><span></span></label></div>
+        <div class="toggle"><div><b>🌐 Faqat ruxsat etilgan saytlar</b><small>Boshqa hamma sayt yopiladi</small></div>
+          <label class="sw"><input type="checkbox" id="tStrict" onchange="toggle(this,'strict_on','strict_off')"><span></span></label></div>
+        <div class="sub">
+          <textarea id="sitesBox" rows="3" placeholder="emaktab.uz"></textarea>
+          <div class="row" style="margin:6px 0 0"><button onclick="saveSites()">💾 Saytlarni saqlash</button><span class="muted" style="font-size:12px">har qatorda bitta; subdomenlar bilan</span></div>
+        </div>
+        <div class="toggle"><div><b>🚫 O'rnatuvchi/o'yin blok</b><small>setup.exe, o'rnatuvchilar ishga tushmaydi</small></div>
+          <label class="sw"><input type="checkbox" id="tExe" onchange="toggle(this,'exe_block_on','exe_block_off')"><span></span></label></div>
+      </div>
+      <div class="card feed"><h2>🔔 Hodisalar <span class="sp"></span><button onclick="loadEvents()">🔄</button></h2><div id="feedAll"></div></div>
     </div>
-    <div id="fileStatus" class="muted" style="margin-top:8px;font-size:13px"></div>
+  </section>
+
+  <!-- ===== DASTURLAR ===== -->
+  <section class="page" id="p-programs">
+    <div class="card">
+      <h2>📋 Ruxsat berilgan dasturlar <span class="hint" id="progCount"></span><span class="hint">· 🔴 Qattiq rejimda faqat shular ishlaydi</span></h2>
+      <div class="row">
+        <input type="text" id="progFilter" placeholder="🔍 Qidirish…" oninput="renderProgs()" style="flex:1">
+        <button onclick="toAll('allowall','Hamma dasturlarga ruxsat berilsinmi?')">✅ Hammasi</button>
+        <button onclick="toAll('denyall','Hamma dasturlar bloklansinmi?')">🚫 Hech biri</button>
+        <button id="scanBtn" onclick="scan()">🔍 Kompyuterlardan qidirish</button>
+      </div>
+      <div class="progs" id="progs"></div>
+    </div>
+  </section>
+
+  <!-- ===== FAYLLAR ===== -->
+  <section class="page" id="p-files">
+    <div class="two">
+      <div class="card">
+        <h2>📤 Fayl yuborish <span class="hint">50 MB gacha — ish stoliga tushadi</span></h2>
+        <div class="row"><span class="lbl">Kimga</span><select id="fileTarget" style="flex:1"></select></div>
+        <div class="drop" id="drop">Faylni shu yerga tashlang yoki bosib tanlang<input type="file" id="fileInput" multiple style="display:none"></div>
+        <div id="fileStatus" class="muted" style="margin-top:8px;font-size:13px"></div>
+      </div>
+      <div class="card">
+        <h2>📦 Slave dasturi</h2>
+        <div class="row"><button onclick="$('slaveInput').click()">📥 Yangilash (Slave.exe)</button><span class="muted" style="font-size:12px">barcha o'quvchi kompyuterlariga</span></div>
+        <input type="file" id="slaveInput" accept=".exe" style="display:none">
+        <div class="row"><button class="danger" onclick="uninstallSlaves()">🗑 Barcha Slave'larni o'chirish</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== SOZLAMALAR ===== -->
+  <section class="page" id="p-settings">
+    <div class="two">
+      <div class="card">
+        <h2>📢 Hammaga <span class="hint" id="allHint"></span></h2>
+        <div class="row"><span class="lbl">🔊 Ovoz</span>
+          <button onclick="toAll('mute')">🔇</button><button onclick="toAll('unmute')">🔊</button>
+          <button onclick="toAll('volume',null,25)">25%</button><button onclick="toAll('volume',null,50)">50%</button>
+          <button onclick="toAll('volume',null,75)">75%</button><button onclick="toAll('volume',null,100)">100%</button></div>
+        <div class="row"><span class="lbl">⚡ Quvvat</span>
+          <button class="danger" onclick="toAll('shutdown','O\'quvchi kompyuterlari 30 soniyadan keyin O\'CHIRILSINMI?')">⛔ O'chirish</button>
+          <button class="danger" onclick="toAll('restart','O\'quvchi kompyuterlari QAYTA YOQILSINMI?')">🔄 Qayta yoqish</button>
+          <button onclick="toAll('cancel')">🛑 Bekor</button></div>
+        <div class="row"><span class="lbl">🧹 Tozalash</span>
+          <button class="danger" onclick="toAll('full_reset_now','HOZIR tozalansinmi?\nIsh stoli va yuklanmalardagi fayllar o\'chadi!')">🧹 Hozir tozalash</button></div>
+        <p class="muted" style="margin:6px 0 0;font-size:12px">Blok, o'chirish, tozalash va xabar shu (master) kompyuterga qo'llanmaydi.</p>
+      </div>
+      <div class="card">
+        <h2>⚙️ Sozlamalar</h2>
+        <div class="toggle"><div><b>☀️ Uxlamasin</b><small>Kompyuterlar uxlash rejimiga o'tmaydi</small></div>
+          <label class="sw"><input type="checkbox" id="tSleep" onchange="toggle(this,'sleep_off','sleep_on')"><span></span></label></div>
+        <div class="toggle"><div><b>♻️ Keyingi yoqilishda tozalash</b><small>Ish stoli, yuklanmalar, brauzer tarixi</small></div>
+          <label class="sw"><input type="checkbox" id="tReset" onchange="toggle(this,'full_reset_on','full_reset_off')"><span></span></label></div>
+        <div class="toggle"><div><b>🌙 Qorong'i rejim</b><small>Panel ko'rinishi</small></div>
+          <label class="sw"><input type="checkbox" id="tDark" onchange="setTheme(this.checked)"><span></span></label></div>
+        <div class="row" style="margin-top:12px"><button class="danger" onclick="uninstallMaster()">🗑 Master dasturini o'chirish</button></div>
+      </div>
+    </div>
   </section>
 </main>
 
-<!-- Bitta kompyuter oynasi -->
+<!-- Bitta kompyuter -->
 <div class="modal-bg" id="pcModal" onclick="if(event.target===this)closePc()">
   <div class="modal">
     <h3 id="pcTitle"></h3>
-    <div class="sub" id="pcSub"></div>
+    <div class="subt" id="pcSub"></div>
+    <div class="row"><button class="pri" onclick="openViewer(curPc); closePc()">📺 Ekranni ko'rish</button><button onclick="pcMsg()">💬 Xabar</button></div>
     <div class="grp">⌨️ Klaviatura / sichqoncha</div>
     <div class="row"><button onclick="one('block_input_on')">🔒 Bloklash</button><button onclick="one('block_input_off')">🔓 Ochish</button></div>
     <div class="grp">🔊 Ovoz</div>
-    <div class="row"><button onclick="one('mute')">🔇 O'chirish</button><button onclick="one('unmute')">🔊 Yoqish</button>
-      <button onclick="one('volume',50)">50%</button><button onclick="one('volume',100)">100%</button></div>
-    <div class="grp">⚡ Quvvat</div>
+    <div class="row"><button onclick="one('mute')">🔇</button><button onclick="one('unmute')">🔊</button><button onclick="one('volume',50)">50%</button><button onclick="one('volume',100)">100%</button></div>
+    <div class="grp">⚡ Quvvat · 🧹 Tozalash</div>
     <div class="row"><button class="danger" onclick="one('shutdown','O\'chirilsinmi?')">⛔ O'chirish</button>
       <button class="danger" onclick="one('restart','Qayta yoqilsinmi?')">🔄 Qayta yoqish</button>
-      <button onclick="one('cancel')">🛑 Bekor</button></div>
-    <div class="grp">🧹 Tozalash</div>
-    <div class="row"><button class="danger" onclick="one('full_reset_now','Hozir tozalansinmi? Ish stolidagi fayllar o\'chadi!')">🧹 Hozir tozalash</button></div>
-    <div class="grp">📺 Ekran / 💬 Xabar</div>
-    <div class="row"><button onclick="openViewer(curPc); closePc()">📺 Ekranni ko'rish</button><button onclick="pcMsg()">💬 Xabar yuborish</button></div>
-    <div class="grp">🚫 EXE blok (o'rnatuvchi, o'yinlar)</div>
+      <button onclick="one('cancel')">🛑</button>
+      <button class="danger" onclick="one('full_reset_now','Hozir tozalansinmi? Ish stolidagi fayllar o\'chadi!')">🧹 Tozalash</button></div>
+    <div class="grp">🚫 EXE blok</div>
     <div class="row"><button onclick="one('exe_block_on')">🚫 Bloklash</button><button onclick="one('exe_block_off')">✅ Ochish</button></div>
     <div class="grp">🏫 Xona</div>
     <div class="row"><button id="r1btn" onclick="setRoom(1)">1-xona</button><button id="r2btn" onclick="setRoom(2)">2-xona</button></div>
     <div class="grp">✏️ Nom</div>
-    <div class="row"><input type="text" id="pcName" maxlength="20" placeholder="Masalan: 3-parta" style="flex:1"><button class="pri" onclick="rename()">Saqlash</button></div>
-    <div id="slaveZone" style="display:none">
-      <div class="grp">🗑 Dastur</div>
-      <div class="row"><button class="danger" onclick="uninstallOne()">🗑 Shu kompyuterdan Slave'ni o'chirish</button></div>
-    </div>
-    <div id="masterZone" style="display:none">
-      <div class="grp">🗑 Dastur</div>
-      <div class="row"><button class="danger" onclick="uninstallMaster()">🗑 Master dasturini o'chirish</button></div>
-    </div>
-    <div class="row" style="justify-content:flex-end;margin:12px 0 0"><button onclick="closePc()">Yopish</button></div>
+    <div class="row"><input type="text" id="pcName" maxlength="20" placeholder="Masalan: Parta 3" style="flex:1"><button class="pri" onclick="rename()">Saqlash</button></div>
+    <div id="slaveZone"><div class="grp">🗑 Dastur</div><div class="row"><button class="danger" onclick="uninstallOne()">🗑 Shu kompyuterdan Slave'ni o'chirish</button></div></div>
+    <div id="masterZone"><div class="grp">🗑 Dastur</div><div class="row"><button class="danger" onclick="uninstallMaster()">🗑 Master dasturini o'chirish</button></div></div>
+    <div class="row" style="justify-content:flex-end;margin:14px 0 0"><button onclick="closePc()">Yopish</button></div>
   </div>
 </div>
 
 <div id="viewer">
   <div class="bar">
-    <b id="vTitle"></b><span id="vInfo" class="muted" style="color:#aab"></span>
-    <span class="sp"></span>
+    <b id="vTitle"></b><span id="vInfo" style="color:#9aa3b5"></span><span class="grow"></span>
     <button onclick="vAct('block_input_on')">🔒 Bloklash</button>
     <button onclick="vAct('block_input_off')">🔓 Ochish</button>
     <button onclick="vMsg()">💬 Xabar</button>
@@ -267,10 +397,9 @@
 </div>
 
 <div id="toasts"></div>
-<div id="lost"><div>🔌 Master bilan aloqa yo'q.<br><span class="muted" style="font-size:14px">Master qayta ishga tushgan bo'lsa — oynani yopib, Start menyudan "Classroom Control" ni qayta oching.</span></div></div>
+<div id="lost"><div>🔌 Master bilan aloqa yo'q.<br><span style="font-size:14px;color:#6a7387">Master qayta ishga tushgan bo'lsa — oynani yopib, Start menyudan "Classroom Control" ni qayta oching.</span></div></div>
 
 <script>
-// Token URL dan olinadi va manzil satridan olib tashlanadi
 let TOKEN = '';
 (function () {
   const m = location.hash.match(/t=([0-9a-f]+)/);
@@ -278,96 +407,176 @@ let TOKEN = '';
   else { try { TOKEN = sessionStorage.getItem('cc_t') || ''; } catch (e) {} }
 })();
 
-let S = null;          // oxirgi holat
-let curPc = null;      // ochiq kompyuter
-let busy = false;
+let S = null, curPc = null, page = 'home', view = 'scr', fileToSel = false;
+const sel = new Set();
+const RNAME = ['Hammasi', '1-xona', '2-xona'];
+const TITLES = { home: 'Asosiy', pcs: 'Kompyuterlar', screens: 'Ekranlar', protect: 'Himoya', programs: 'Dasturlar', files: 'Fayllar', settings: 'Sozlamalar' };
 
 function $(id) { return document.getElementById(id); }
-function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
 
 function toast(text, err) {
   const d = document.createElement('div');
   d.className = 'toast' + (err ? ' err' : '');
   d.textContent = text;
   $('toasts').appendChild(d);
-  setTimeout(() => d.remove(), err ? 6000 : 3500);
+  setTimeout(() => d.remove(), err ? 6000 : 3800);
 }
 
 async function api(path, opts) {
   opts = opts || {};
   opts.headers = Object.assign({ 'X-Panel-Token': TOKEN }, opts.headers || {});
   const r = await fetch(path, opts);
-  if (!r.ok) {
-    if (r.status >= 400 && r.status < 600 && path === '/api/state') $('lost').classList.add('show');
-    throw new Error('HTTP ' + r.status);
-  }
+  if (!r.ok) { if (path === '/api/state') $('lost').classList.add('show'); throw new Error('HTTP ' + r.status); }
   $('lost').classList.remove('show');
   return r.json();
 }
+function post(path, body) { return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
 
-async function post(path, body) {
-  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+// ---------- sahifalar ----------
+function go(p) {
+  if (!TITLES[p]) p = 'home';
+  page = p;
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.p === p));
+  document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'p-' + p));
+  $('pTitle').textContent = TITLES[p];
+  ls('cc_page', p);
+  if (p === 'protect') loadEvents();
+  render();
+  kickShots();
 }
+document.querySelectorAll('#nav a').forEach(a => a.onclick = () => go(a.dataset.p));
+document.querySelectorAll('#roomTabs button').forEach(b => b.onclick = () => selRoom(+b.dataset.r));
+document.querySelectorAll('#viewSeg button').forEach(b => b.onclick = () => { view = b.dataset.v; ls('cc_view', view); render(); kickShots(); });
+$('q').oninput = () => render();
 
+// ---------- mavzu ----------
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : '';
+  $('tDark').checked = dark; $('themeBtn').textContent = dark ? '☀️' : '🌙';
+  ls('cc_theme', dark ? 'dark' : 'light');
+}
+$('themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme !== 'dark');
+
+// ---------- holat ----------
 async function refresh() {
-  try {
-    S = await api('/api/state');
-    render();
-    $('hdrUpd').textContent = 'Yangilandi: ' + new Date().toLocaleTimeString('uz');
-  } catch (e) {
-    $('lost').classList.add('show');
-  }
+  try { S = await api('/api/state'); render(); } catch (e) { $('lost').classList.add('show'); }
 }
-
-const RNAME = ['Hammasi', '1-xona', '2-xona'];
 function inSel(p) { const r = p.room || 1; return S.room_sel === 0 || r === S.room_sel; }
+function matchQ(p) { const q = $('q').value.trim().toLowerCase(); return !q || (p.name + ' ' + p.ip + ' ' + (p.host || '')).toLowerCase().includes(q); }
+function students() { return S.pcs.filter(p => !p.master && inSel(p)); }
 
 function render() {
-  document.querySelectorAll('#roomTabs button').forEach(b => b.classList.toggle('sel', +b.dataset.r === S.room_sel));
-  $('allHint').textContent = S.room_sel === 0 ? 'ikkala xona' : RNAME[S.room_sel] + ' kompyuterlari';
-  const shown = S.pcs.filter(inSel);
-  const on = shown.filter(p => p.online).length;
-  $('hdrPcs').innerHTML = '<span class="dot on"></span>' + on + ' / ' + shown.length + ' kompyuter yoqiq';
-  $('hdrVol').textContent = '🔊 ' + S.vol + '%';
-  $('tMonitor').checked = S.monitor;
-  $('tExam').checked = S.exam;
-  $('tStrict').checked = S.strict;
+  if (!S) return;
+  document.querySelectorAll('#roomTabs button').forEach(b => b.classList.toggle('on', +b.dataset.r === S.room_sel));
+  [0, 1, 2].forEach(i => $('rc' + i).textContent = S.room_counts ? S.room_counts[i] : '');
+  $('meName').textContent = S.master_name || 'Master'; $('meIp').textContent = S.master_ip || '';
+  const st = students(), on = st.filter(p => p.online).length;
+  $('onChip').textContent = '● ' + on + ' / ' + st.length + ' onlayn';
+  $('nPcs').textContent = st.length;
+  $('allHint').textContent = S.room_sel === 0 ? 'ikkala xona' : RNAME[S.room_sel];
+  $('protHint').textContent = '🏫 ' + RNAME[S.room_sel];
+
+  $('stMon').textContent = !S.monitor ? "O'chiq" : (S.soft ? 'Yumshoq' : 'Qattiq');
+  $('stMon').style.color = !S.monitor ? 'var(--muted)' : (S.soft ? 'var(--green)' : 'var(--red)');
+  $('mMon').style.width = S.monitor ? '100%' : '0';
+  $('stExam').textContent = S.exam ? 'Yoqiq' : "O'chiq";
+  $('stExam').style.color = S.exam ? 'var(--violet)' : 'var(--muted)';
+  $('mExam').style.cssText = 'width:' + (S.exam ? 100 : 0) + '%;background:var(--violet)';
+  const blk = st.filter(p => p.blocked).length;
+  $('stBlk').innerHTML = blk + ' <span style="font-size:13px;color:var(--muted);font-weight:400">/ ' + st.length + '</span>';
+  $('mBlk').style.width = (st.length ? blk * 100 / st.length : 0) + '%';
+  $('stToday').textContent = S.today || 0;
+  $('mToday').style.width = Math.min(100, (S.today || 0) * 5) + '%';
+  $('scLesson').classList.toggle('act', S.monitor && !S.exam);
+  $('scExam').classList.toggle('act', !!S.exam);
+  const warnN = st.filter(p => p.warn).length;
+  $('nEv').style.display = warnN ? '' : 'none'; $('nEv').textContent = warnN;
+
+  const list = S.pcs.filter(p => inSel(p) && matchQ(p));
+  $('homeGrid').classList.toggle('listv', view !== 'scr');
+  document.querySelectorAll('#viewSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
+  drawGrid($('homeGrid'), list, view === 'scr', true);
+  drawGrid($('pcsGrid'), list, false, false);
+  drawGrid($('scrGrid'), list.filter(p => !p.master && p.online), true, false);
+  updSel();
+
+  $('feed').innerHTML = feedHtml((S.events || []).slice(0, 6));
+
+  $('tMonitor').checked = S.monitor; $('tExam').checked = S.exam; $('tStrict').checked = S.strict;
+  $('tExe').checked = S.exe_block; $('tSleep').checked = !S.sleep; $('tReset').checked = S.reset_next;
+  $('mSoft').classList.toggle('on', !!S.soft); $('mStrict').classList.toggle('on', !S.soft);
+  $('softBox').style.display = S.soft ? '' : 'none';
+  if (!document.querySelector('#cats input:focus')) {
+    $('cats').innerHTML = (S.cats || []).map(c => '<label><input type="checkbox" data-id="' + esc(c.id) + '"' + (c.on ? ' checked' : '') +
+      ' onchange="saveBlock(true)"> ' + esc(c.title) + ' <span class="muted">(' + c.n + ')</span></label>').join('');
+  }
+  if (document.activeElement !== $('customBox')) $('customBox').value = (S.custom || []).join('\n');
   if (document.activeElement !== $('sitesBox')) $('sitesBox').value = (S.sites || []).join('\n');
-  $('tExe').checked = S.exe_block;
-  $('tSleep').checked = !S.sleep;
-  $('tReset').checked = S.reset_next;
 
-  $('pcs').innerHTML = shown.length ? S.pcs.map((p, i) => !inSel(p) ? '' :
-    '<div class="pc ' + (p.online ? '' : 'offline') + '" onclick="openPc(' + i + ')">' +
-      '<div class="nm"><span class="dot ' + (p.online ? 'on' : 'off') + '"></span>' + esc(p.name) +
-      (p.master ? '<span class="tag">shu kompyuter</span>' : '') +
-      (p.room ? '<span class="rtag">' + RNAME[p.room] + '</span>' : '<span class="rtag none">❓</span>') + '</div>' +
-      '<div class="ip">' + esc(p.ip) + (p.host ? ' · ' + esc(p.host) : '') + '</div></div>'
-  ).join('') : '<span class="muted">Hali kompyuter topilmadi. O\'quvchi kompyuterlarida Slave.exe ishga tushirilganmi?</span>';
-
-  // fayl uchun ro'yxat (tanlov saqlanadi)
-  const sel = $('fileTarget'), prev = sel.value;
-  sel.innerHTML = '<option value="all">🖥 ' + RNAME[S.room_sel] + ' — hammasiga (' + shown.length + ' ta)</option>' +
-    shown.map(p => '<option value="' + esc(p.ip) + '">' + esc(p.name) + ' — ' + esc(p.ip) + '</option>').join('');
-  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  const fsel = $('fileTarget'), prev = fsel.value;
+  fsel.innerHTML = '<option value="all">🖥 ' + RNAME[S.room_sel] + ' — hammasiga (' + st.length + ' ta)</option>' +
+    st.map(p => '<option value="' + esc(p.ip) + '">' + esc(p.name) + ' — ' + esc(p.ip) + '</option>').join('');
+  if ([...fsel.options].some(o => o.value === prev)) fsel.value = prev;
 
   renderProgs();
 }
 
-function renderProgs() {
-  if (!S) return;
-  const f = $('progFilter').value.trim().toLowerCase();
-  const list = S.programs.filter(p => !f || p.name.toLowerCase().includes(f) || p.exe.includes(f));
-  const allowed = S.programs.filter(p => p.allowed).length;
-  $('progCount').textContent = allowed + ' / ' + S.programs.length + ' ruxsat';
-  $('progs').innerHTML = list.length ? list.map(p =>
-    '<div class="prog"><div>' + esc(p.name) + ' <span class="ex">' + esc(p.exe) + '</span></div>' +
-    '<label class="sw"><input type="checkbox" ' + (p.allowed ? 'checked' : '') +
-    ' data-exe="' + esc(p.exe) + '" onchange="prog(this,this.dataset.exe)"><span></span></label></div>'
-  ).join('') : '<div class="prog muted">Dastur topilmadi</div>';
+function feedHtml(evs) {
+  if (!evs.length) return '<div class="muted" style="padding:8px 0">Hozircha hech narsa yo\'q</div>';
+  return evs.map(e => '<div class="it"><div class="ic ' + esc(e.kind) + '">' + esc(e.icon) + '</div><div class="t">' +
+    (e.who ? '<b>' + esc(e.who) + '</b> — ' : '') + esc(e.text) + '</div><span class="tm">' + esc(e.time) + '</span></div>').join('');
 }
 
-// ---- buyruqlar ----
+function drawGrid(el, list, withScr, checkable) {
+  const key = list.map(p => [p.ip, p.name, p.online, p.blocked, p.warn, p.room, sel.has(p.ip)].join('|')).join(';') + withScr + checkable;
+  if (el.dataset.key === key) return;
+  el.dataset.key = key;
+  if (!list.length) { el.innerHTML = '<span class="muted">Kompyuter topilmadi.</span>'; return; }
+  el.innerHTML = list.map(p => {
+    const marks = (p.blocked ? '<span>🔒 blok</span>' : '') + (p.warn ? '<span class="red">⚠️ qoidabuzarlik</span>' : '') +
+      (!p.room && !p.master ? '<span class="amb">❓ xona</span>' : '') + (p.master ? '<span class="vio">shu kompyuter</span>' : '');
+    const box = withScr ? '<div class="scr" data-shot="' + esc(p.ip) + '">' + (p.online ? (p.master ? '🖥' : '') : "o'chiq") +
+      (checkable ? '<div class="cb">' + (sel.has(p.ip) ? '✓' : '') + '</div>' : '') + '<div class="badges">' + marks + '</div></div>' : '';
+    const cbl = (!withScr && checkable) ? '<div class="cb cbl">' + (sel.has(p.ip) ? '✓' : '') + '</div>' : '';
+    const icons = withScr ? '' : (p.blocked ? ' 🔒' : '') + (p.warn ? ' ⚠️' : '') + (!p.room && !p.master ? ' ❓' : '') + (p.master ? ' 🖥' : '');
+    const info = withScr ? '.' + p.ip.split('.').pop() : (p.host ? esc(p.host) + ' · ' : '') + esc(p.ip);
+    return '<div class="pc' + (p.online ? '' : ' off') + (checkable && sel.has(p.ip) ? ' chk' : '') + '" data-ip="' + esc(p.ip) + '">' + box + cbl +
+      '<div class="cap"><span class="dot' + (p.online ? '' : ' off') + '"></span><b>' + esc(p.name) + '</b>' + icons +
+      '<small>' + info + '</small></div></div>';
+  }).join('');
+  el.querySelectorAll('.pc').forEach(c => c.onclick = ev => {
+    const p = S.pcs.find(x => x.ip === c.dataset.ip);
+    if (!p) return;
+    if (checkable && (ev.target.classList.contains('cb') || ev.ctrlKey)) { toggleSel(p.ip); return; }
+    if (el.id === 'scrGrid') openViewer(p); else openPc(p);
+  });
+  restoreShots(el);
+}
+
+// ---------- belgilash ----------
+function toggleSel(ip) { if (sel.has(ip)) sel.delete(ip); else sel.add(ip); render(); }
+function selectAll() { const st = students().filter(p => p.online); const all = st.length && st.every(p => sel.has(p.ip)); st.forEach(p => all ? sel.delete(p.ip) : sel.add(p.ip)); render(); }
+function clearSel() { sel.clear(); render(); }
+function updSel() { $('selbar').classList.toggle('on', sel.size > 0); $('selN').textContent = '☑ ' + sel.size + ' ta tanlandi'; }
+async function selAct(action, ask) {
+  if (ask && !confirm(ask)) return;
+  const ips = [...sel];
+  const rs = await Promise.all(ips.map(ip => post('/api/cmd', { target: ip, action }).catch(() => ({ ok: false }))));
+  const ok = rs.filter(r => r.ok).length;
+  toast((ok === ips.length ? '✅ ' : '⚠️ ') + ok + ' / ' + ips.length + ' ta kompyuterda bajarildi', ok !== ips.length);
+  setTimeout(refresh, 600);
+}
+async function selMsg() {
+  const t = prompt('💬 Xabar — ' + sel.size + ' ta kompyuterga:');
+  if (!t || !t.trim()) return;
+  const rs = await Promise.all([...sel].map(ip => post('/api/cmd', { target: ip, action: 'message', program: t.trim().slice(0, 500) }).catch(() => ({ ok: false }))));
+  toast('💬 ' + rs.filter(r => r.ok).length + ' / ' + sel.size + ' ta kompyuterga yuborildi');
+}
+function selFile() { fileToSel = true; $('fileInput').click(); }
+
+// ---------- buyruqlar ----------
 async function send(target, action, value, program) {
   const body = { target, action };
   if (value != null) body.value = value;
@@ -377,127 +586,204 @@ async function send(target, action, value, program) {
   setTimeout(refresh, 600);
   return r;
 }
-
 async function toAll(action, ask, value) {
   if (ask && !confirm(ask)) return;
   try { await send('all', action, value); } catch (e) { toast('❌ Xato: ' + e.message, true); }
 }
-
-async function toggle(el, onAction, offAction) {
+async function toggle(el, onA, offA) {
   el.disabled = true;
-  try { await send('all', el.checked ? onAction : offAction); }
-  catch (e) { el.checked = !el.checked; toast('❌ Xato: ' + e.message, true); }
+  try { await send('all', el.checked ? onA : offA); } catch (e) { el.checked = !el.checked; toast('❌ Xato: ' + e.message, true); }
   el.disabled = false;
 }
-
-async function prog(el, exe) {
-  try { await send('all', el.checked ? 'allow' : 'deny', null, exe); }
-  catch (e) { el.checked = !el.checked; toast('❌ Xato: ' + e.message, true); }
+async function scenario(name) {
+  const ask = { exam: 'Imtihon boshlansinmi?\nQattiq rejim, AI bloki, faqat ruxsat etilgan saytlar, EXE blok.', end: 'Dars tugatilsinmi?\nNazorat, imtihon va bloklar o\'chadi.' }[name];
+  if (ask && !confirm('🏫 ' + RNAME[S ? S.room_sel : 0] + ': ' + ask)) return;
+  toast('⏳ Bajarilmoqda…');
+  try { const r = await post('/api/scenario', { name }); toast(r.text, !r.ok); } catch (e) { toast('❌ Xato: ' + e.message, true); }
+  refresh();
+}
+async function setMode(soft) { try { await send('all', soft ? 'mode_soft' : 'mode_strict'); } catch (e) { toast('❌ ' + e.message, true); } }
+async function saveBlock(onlyCats) {
+  const cats = [...document.querySelectorAll('#cats input')].filter(x => x.checked).map(x => x.dataset.id);
+  try { const r = await post('/api/blocklist', onlyCats ? { cats } : { cats, custom: $('customBox').value }); toast('💾 ' + r.text); $('customBox').blur(); refresh(); }
+  catch (e) { toast('❌ ' + e.message, true); }
+}
+async function saveSites() {
+  try { const r = await post('/api/sites', { text: $('sitesBox').value }); toast((r.ok ? '💾 ' : '⚠️ ') + r.text, !r.ok); $('sitesBox').blur(); refresh(); }
+  catch (e) { toast('❌ ' + e.message, true); }
+}
+async function selRoom(n) { try { await post('/api/room', { select: n }); sel.clear(); await refresh(); } catch (e) { toast('❌ ' + e.message, true); } }
+async function identify() {
+  if (!confirm('Tanlangan xonadagi har bir kompyuter ekranida "Bu kompyuter qaysi xonada?" oynasi chiqadi.\nHA (Да) — 1-xona, YO\'Q (Нет) — 2-xona.\n\nYuborilsinmi?')) return;
+  try { const r = await post('/api/identify', {}); toast('📍 ' + r.text, !r.ok); } catch (e) { toast('❌ ' + e.message, true); }
+}
+async function loadEvents() {
+  try { const l = await api('/api/events?n=100'); $('feedAll').innerHTML = feedHtml(l); } catch (e) {}
 }
 
+// ---------- dasturlar ----------
+function renderProgs() {
+  if (!S) return;
+  const f = $('progFilter').value.trim().toLowerCase();
+  const list = S.programs.filter(p => !f || p.name.toLowerCase().includes(f) || p.exe.includes(f));
+  $('progCount').textContent = S.programs.filter(p => p.allowed).length + ' / ' + S.programs.length + ' ruxsat';
+  $('progs').innerHTML = list.length ? list.map(p => '<div class="prog"><div>' + esc(p.name) + ' <span class="ex">' + esc(p.exe) + '</span></div>' +
+    '<label class="sw"><input type="checkbox" ' + (p.allowed ? 'checked' : '') + ' data-exe="' + esc(p.exe) + '" onchange="prog(this,this.dataset.exe)"><span></span></label></div>').join('')
+    : '<div class="prog muted">Dastur topilmadi</div>';
+}
+async function prog(el, exe) { try { await send('all', el.checked ? 'allow' : 'deny', null, exe); } catch (e) { el.checked = !el.checked; } }
 async function scan() {
-  const b = $('scanBtn');
-  b.disabled = true; b.textContent = '⏳ Qidirilmoqda…';
-  try { const r = await post('/api/scan', {}); toast('🔍 ' + r.text); await refresh(); }
-  catch (e) { toast('❌ Xato: ' + e.message, true); }
-  b.disabled = false; b.textContent = '🔍 Qidirish';
+  const b = $('scanBtn'); b.disabled = true; b.textContent = '⏳ Qidirilmoqda…';
+  try { const r = await post('/api/scan', {}); toast('🔍 ' + r.text); await refresh(); } catch (e) { toast('❌ ' + e.message, true); }
+  b.disabled = false; b.textContent = '🔍 Kompyuterlardan qidirish';
 }
 
-// ---- bitta kompyuter ----
-function openPc(i) {
-  curPc = S.pcs[i];
-  $('pcTitle').textContent = '🖥 ' + curPc.name;
-  $('pcSub').textContent = curPc.ip + (curPc.host ? ' · Windows nomi: ' + curPc.host : '') +
-    (curPc.online ? ' · yoqiq' : ' · javob bermayapti') + (curPc.master ? ' · SHU KOMPYUTER' : '');
+// ---------- bitta kompyuter ----------
+function openPc(p) {
+  curPc = p;
+  $('pcTitle').textContent = (p.master ? '🖥 ' : '💻 ') + p.name;
+  $('pcSub').textContent = p.ip + (p.host ? ' · ' + p.host : '') + (p.online ? ' · onlayn' : " · o'chiq") + (p.master ? ' · SHU KOMPYUTER' : '');
   $('pcName').value = '';
-  $('masterZone').style.display = curPc.master ? '' : 'none';
-  $('slaveZone').style.display = curPc.master ? 'none' : '';
-  $('r1btn').classList.toggle('sel', curPc.room === 1);
-  $('r2btn').classList.toggle('sel', curPc.room === 2);
+  $('r1btn').classList.toggle('sel', p.room === 1); $('r2btn').classList.toggle('sel', p.room === 2);
+  $('masterZone').style.display = p.master ? '' : 'none'; $('slaveZone').style.display = p.master ? 'none' : '';
   $('pcModal').classList.add('show');
 }
-function closePc() { $('pcModal').classList.remove('show'); curPc = null; }
-
-async function one(action, a, b) {
+function closePc() { $('pcModal').classList.remove('show'); }
+async function one(action, a) {
   if (!curPc) return;
-  // one('volume', 50) yoki one('shutdown', 'savol')
   let value = null, ask = null;
   if (typeof a === 'number') value = a; else ask = a;
-  if (curPc.master && (action === 'block_input_on' || action === 'shutdown' || action === 'restart' || action === 'full_reset_now'))
-    ask = (ask ? ask + '\n\n' : '') + 'DIQQAT: bu — siz o\'tirgan kompyuter!' +
-      (action === 'block_input_on' ? '\nBlokdan chiqish: Ctrl+Alt+Del.' : '');
+  if (curPc.master && ['block_input_on', 'shutdown', 'restart', 'full_reset_now'].includes(action))
+    ask = (ask ? ask + '\n\n' : '') + 'DIQQAT: bu — siz o\'tirgan kompyuter!' + (action === 'block_input_on' ? '\nBlokdan chiqish: Ctrl+Alt+Del.' : '');
   if (ask && !confirm(curPc.name + ': ' + ask)) return;
-  try { await send(curPc.ip, action, value); } catch (e) { toast('❌ Xato: ' + e.message, true); }
+  try { await send(curPc.ip, action, value); } catch (e) { toast('❌ ' + e.message, true); }
+}
+async function setRoom(n) {
+  if (!curPc) return;
+  try { await post('/api/room', { ip: curPc.ip, room: n }); toast('🏫 ' + curPc.name + ' — ' + RNAME[n]); closePc(); refresh(); } catch (e) { toast('❌ ' + e.message, true); }
+}
+async function rename() {
+  if (!curPc) return;
+  const n = $('pcName').value.trim();
+  try { await post('/api/name', { ip: curPc.ip, name: n || '-' }); toast(n ? '✏️ Saqlandi: ' + n : '✏️ Nom olib tashlandi'); closePc(); refresh(); } catch (e) { toast('❌ ' + e.message, true); }
+}
+async function sendMsg(target, who) {
+  const t = prompt('💬 Xabar — ' + who + ':');
+  if (!t || !t.trim()) return;
+  try { const r = await post('/api/cmd', { target, action: 'message', program: t.trim().slice(0, 500) }); toast((r.ok ? '💬 ' : '⚠️ ') + r.text, !r.ok); } catch (e) { toast('❌ ' + e.message, true); }
+}
+function pcMsg() { if (curPc) sendMsg(curPc.ip, curPc.name); }
+function msgAll() { sendMsg('all', RNAME[S ? S.room_sel : 0] + ' — hammaga'); }
+
+// ---------- o'chirish (ikki marta tasdiq) ----------
+function askOchir(text) {
+  if (!confirm(text)) return false;
+  const w = prompt('Tasdiqlash uchun katta harflar bilan OCHIR deb yozing:');
+  if ((w || '').trim() !== 'OCHIR') { toast('Bekor qilindi'); return false; }
+  return true;
+}
+async function uninstallSlaves() {
+  const n = S ? S.pcs.filter(p => !p.master).length : 0;
+  if (!askOchir('BARCHA ' + n + ' ta o\'quvchi kompyuteridan Slave dasturi o\'chiriladi (ikkala xonada ham).\nQayta o\'rnatish uchun har biriga Slave.exe ni qo\'lda ishga tushirish kerak bo\'ladi.\n\nDavom etilsinmi?')) return;
+  try { const r = await post('/api/cmd', { target: 'all', action: 'uninstall' }); toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok); } catch (e) { toast('❌ ' + e.message, true); }
+}
+async function uninstallOne() {
+  if (!curPc || curPc.master) return;
+  if (!askOchir(curPc.name + ' (' + curPc.ip + ') — Slave dasturi o\'chiriladi.\n\nDavom etilsinmi?')) return;
+  try { const r = await post('/api/cmd', { target: curPc.ip, action: 'uninstall' }); toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok); closePc(); } catch (e) { toast('❌ ' + e.message, true); }
+}
+async function uninstallMaster() {
+  if (!askOchir('Master dasturi BUTUNLAY o\'chiriladi: vazifa, sozlamalar, nomlar, xonalar, Start menyu yorlig\'i. Telegram bot ham to\'xtaydi.\nO\'quvchi kompyuterlaridagi Slave\'lar qoladi.\n\nDavom etilsinmi?')) return;
+  try { const r = await post('/api/uninstall_master', { confirm: 'OCHIR' }); toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok); if (r.ok) setTimeout(() => { try { window.close(); } catch (e) {} }, 3000); } catch (e) { toast('❌ ' + e.message, true); }
 }
 
-async function identify() {
-  if (!confirm('Tanlangan xonadagi har bir kompyuter ekranida "Bu kompyuter qaysi xonada?" oynasi chiqadi.\nXonada yurib, har birida HA (1-xona) yoki YO\'Q (2-xona) ni bosasiz.\n\nYuborilsinmi?')) return;
-  const b = $('identBtn'); b.disabled = true;
-  try { const r = await post('/api/identify', {}); toast('📍 ' + r.text, !r.ok); }
-  catch (e) { toast('❌ Xato: ' + e.message, true); }
-  b.disabled = false;
+// ---------- fayllar ----------
+function hexName(s) { return Array.from(new TextEncoder().encode(s)).map(b => b.toString(16).padStart(2, '0')).join(''); }
+async function sendFiles(files) {
+  const targets = fileToSel && sel.size ? [...sel] : [$('fileTarget').value || 'all'];
+  fileToSel = false;
+  for (const f of files) {
+    if (/^slave.*\.exe$/i.test(f.name)) { await updateSlaves(f); continue; }
+    if (f.size > 50 * 1024 * 1024) { toast('❌ ' + f.name + ' — 50 MB dan katta', true); continue; }
+    $('fileStatus').textContent = '📤 ' + f.name + ' yuborilmoqda…';
+    let ok = 0;
+    for (const target of targets) {
+      try {
+        const r = await api('/api/file?target=' + encodeURIComponent(target), { method: 'POST', headers: { 'X-Name': hexName(f.name) }, body: f });
+        if (targets.length === 1) toast((r.ok ? '✅ ' : '⚠️ ') + r.text, !r.ok);
+        if (r.ok) ok++;
+        $('fileStatus').textContent = r.text;
+      } catch (e) { toast('❌ ' + f.name + ': ' + e.message, true); }
+    }
+    if (targets.length > 1) toast('📤 «' + f.name + '» — ' + ok + ' / ' + targets.length + ' ta kompyuterga yuborildi', ok !== targets.length);
+  }
 }
+async function updateSlaves(f) {
+  const n = S ? S.pcs.filter(p => !p.master).length : 0;
+  if (!confirm('«' + f.name + '» — Slave dasturining yangi versiyasi.\nBarcha ' + n + ' ta o\'quvchi kompyuteri yangilanadi.\n\nDavom etilsinmi?')) return;
+  $('fileStatus').textContent = '📥 Slave yangilanmoqda…';
+  try { const r = await api('/api/update_slave', { method: 'POST', body: f }); toast((r.ok ? '✅ ' : '⚠️ ') + r.text, !r.ok); $('fileStatus').textContent = r.text; }
+  catch (e) { toast('❌ ' + e.message, true); $('fileStatus').textContent = ''; }
+}
+$('slaveInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) updateSlaves(f); };
+const drop = $('drop');
+drop.onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => { sendFiles([...e.target.files]); e.target.value = ''; };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); sendFiles([...e.dataTransfer.files]); };
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => e.preventDefault());
 
-// ---- ekranlar ----
-let shotsOn = false, shotTimer = null, viewPc = null, viewTimer = null, viewBlob = null;
+// ---------- ekranlar ----------
 const shotUrls = {};
-
+let shotTimer = null, shotBusy = false;
+function speedMs() { return +$('shotSpeed').value || 1000; }
+function saveSpeed() { ls('cc_speed', $('shotSpeed').value); }
 async function fetchShot(ip, w, q) {
   const r = await fetch('/api/screen?ip=' + encodeURIComponent(ip) + '&w=' + w + '&q=' + q, { headers: { 'X-Panel-Token': TOKEN } });
-  if (!r.ok) return null;
-  return await r.blob();
+  return r.ok ? await r.blob() : null;
 }
-
-function speedMs() { return +$('shotSpeed').value || 1000; }
-function saveSpeed() { try { localStorage.setItem('cc_speed', $('shotSpeed').value); } catch (e) {} }
-try { const v = localStorage.getItem('cc_speed'); if (v) $('shotSpeed').value = v; } catch (e) {}
-
-function toggleShots() {
-  shotsOn = !shotsOn;
-  $('shotBtn').textContent = shotsOn ? '⏸ To\'xtatish' : '▶ Ko\'rishni boshlash';
-  $('shotBtn').classList.toggle('pri', !shotsOn);
-  if (shotsOn) { buildShots(); shotLoop(); }
-  else { clearTimeout(shotTimer); }
+function restoreShots(el) {
+  el.querySelectorAll('[data-shot]').forEach(box => {
+    const u = shotUrls[box.dataset.shot];
+    if (u && !box.querySelector('img')) box.insertAdjacentHTML('afterbegin', '<img src="' + u + '">');
+  });
 }
-
-function buildShots() {
-  if (!S) return;
-  const list = S.pcs.filter(inSel).filter(p => p.online);
-  const have = [...document.querySelectorAll('#shots .shot')].map(d => d.dataset.ip).join(',');
-  if (have === list.map(p => p.ip).join(',')) return;
-  $('shots').innerHTML = list.length ? list.map(p =>
-    '<div class="shot" data-ip="' + esc(p.ip) + '" onclick="openViewer(S.pcs.find(x => x.ip === this.dataset.ip))">' +
-    '<div class="img"><span>yuklanmoqda…</span></div>' +
-    '<div class="cap"><b>' + esc(p.name) + '</b><span class="muted">' + esc(p.ip) + '</span></div></div>'
-  ).join('') : '<span class="muted">Tanlangan xonada yoqiq kompyuter yo\'q.</span>';
+function shotBoxes() {
+  const g = page === 'screens' ? $('scrGrid') : (page === 'home' && view === 'scr' ? $('homeGrid') : null);
+  if (!g || !S) return [];
+  return [...g.querySelectorAll('[data-shot]')].filter(b => { const p = S.pcs.find(x => x.ip === b.dataset.shot); return p && p.online && !p.master; });
 }
-
+function kickShots() { clearTimeout(shotTimer); if (!shotBusy) shotLoop(); }
 async function shotLoop() {
-  if (!shotsOn) return;
-  buildShots();
-  const cards = [...document.querySelectorAll('#shots .shot')];
+  const boxes = shotBoxes();
+  if (!boxes.length || document.hidden) { shotTimer = setTimeout(shotLoop, 2000); return; }
+  shotBusy = true;
+  const w = page === 'screens' ? 640 : 400;
   let i = 0;
   async function worker() {
-    while (i < cards.length && shotsOn) {
-      const c = cards[i++], ip = c.dataset.ip;
+    while (i < boxes.length) {
+      const ip = boxes[i++].dataset.shot;
       try {
-        const b = await fetchShot(ip, 480, 50);
-        const box = c.querySelector('.img');
+        const b = await fetchShot(ip, w, 50);
         if (b) {
           if (shotUrls[ip]) URL.revokeObjectURL(shotUrls[ip]);
           shotUrls[ip] = URL.createObjectURL(b);
-          box.innerHTML = '<img src="' + shotUrls[ip] + '">';
-        } else if (!box.querySelector('img')) {
-          box.innerHTML = '<span>ekran olinmadi (qulf ekrani yoki Slave eski)</span>';
+          document.querySelectorAll('[data-shot="' + ip + '"]').forEach(x => {
+            const img = x.querySelector('img');
+            if (img) img.src = shotUrls[ip]; else x.insertAdjacentHTML('afterbegin', '<img src="' + shotUrls[ip] + '">');
+          });
         }
       } catch (e) {}
     }
   }
-  // bir vaqtda 8 tadan
-  await Promise.all([worker(), worker(), worker(), worker(), worker(), worker(), worker(), worker()]);
-  if (shotsOn) shotTimer = setTimeout(shotLoop, document.hidden ? 8000 : speedMs());
+  await Promise.all(Array.from({ length: 8 }, worker));
+  shotBusy = false;
+  shotTimer = setTimeout(shotLoop, page === 'screens' ? speedMs() : Math.max(3000, speedMs()));
 }
 
+let viewPc = null, viewTimer = null, viewBlob = null;
 function openViewer(p) {
   if (!p) return;
   viewPc = p;
@@ -508,26 +794,20 @@ function openViewer(p) {
   viewLoop();
 }
 function closeViewer() { $('viewer').classList.remove('show'); viewPc = null; clearTimeout(viewTimer); }
-
 async function viewLoop() {
   if (!viewPc) return;
-  const ip = viewPc.ip;
-  const t0 = Date.now();
+  const ip = viewPc.ip, t0 = Date.now();
   try {
     const b = await fetchShot(ip, 1600, 65);
     if (viewPc && viewPc.ip === ip && b) {
-      const old = $('vImg').src; viewBlob = b;
-      $('vImg').src = URL.createObjectURL(b);
+      const old = $('vImg').src; viewBlob = b; $('vImg').src = URL.createObjectURL(b);
       if (old && old.startsWith('blob:')) URL.revokeObjectURL(old);
-    } else if (!b) { $('vInfo').textContent = ' · ' + ip + ' · ekran olinmadi'; }
+    } else if (!b) $('vInfo').textContent = ' · ' + ip + ' · ekran olinmadi';
   } catch (e) {}
   if (viewPc) viewTimer = setTimeout(viewLoop, Math.max(150, 700 - (Date.now() - t0)));
 }
-
-async function vAct(action) {
-  if (!viewPc) return;
-  try { const r = await send(viewPc.ip, action); } catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
+function vAct(a) { if (viewPc) send(viewPc.ip, a).catch(e => toast('❌ ' + e.message, true)); }
+function vMsg() { if (viewPc) sendMsg(viewPc.ip, viewPc.name); }
 function vSave() {
   if (!viewBlob || !viewPc) return;
   const a = document.createElement('a');
@@ -535,124 +815,15 @@ function vSave() {
   a.download = 'ekran_' + viewPc.name.replace(/[^\w\-]+/g, '_') + '_' + new Date().toTimeString().slice(0, 8).replace(/:/g, '-') + '.jpg';
   a.click();
 }
-async function sendMsg(target, who) {
-  const t = prompt('💬 Xabar — ' + who + ':');
-  if (!t || !t.trim()) return;
-  try {
-    const r = await post('/api/cmd', { target, action: 'message', program: t.trim().slice(0, 500) });
-    toast((r.ok ? '💬 ' : '⚠️ ') + r.text, !r.ok);
-  } catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-function vMsg() { if (viewPc) sendMsg(viewPc.ip, viewPc.name); }
-function pcMsg() { if (curPc) sendMsg(curPc.ip, curPc.name); }
-function msgAll() { sendMsg('all', RNAME[S ? S.room_sel : 0] + ' — hammaga'); }
-
-async function saveSites() {
-  try { const r = await post('/api/sites', { text: $('sitesBox').value }); toast((r.ok ? '💾 ' : '⚠️ ') + r.text, !r.ok); $('sitesBox').blur(); refresh(); }
-  catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-
-async function selRoom(n) {
-  try { await post('/api/room', { select: n }); await refresh(); } catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-
-async function setRoom(n) {
-  if (!curPc) return;
-  try {
-    await post('/api/room', { ip: curPc.ip, room: n });
-    toast('🏫 ' + curPc.name + ' — ' + RNAME[n]);
-    closePc(); refresh();
-  } catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-
-function askOchir(text) {
-  if (!confirm(text)) return false;
-  const w = prompt('Tasdiqlash uchun katta harflar bilan OCHIR deb yozing:');
-  if ((w || '').trim() !== 'OCHIR') { toast('Bekor qilindi'); return false; }
-  return true;
-}
-
-async function uninstallSlaves() {
-  const n = S ? S.pcs.filter(p => !p.master).length : 0;
-  if (!askOchir('BARCHA ' + n + ' ta o\'quvchi kompyuteridan Slave dasturi o\'chiriladi (ikkala xonada ham).\nUlar boshqaruvdan chiqadi — qayta o\'rnatish uchun har biriga Slave.exe ni qo\'lda ishga tushirish kerak bo\'ladi.\n\nDavom etilsinmi?')) return;
-  try { const r = await post('/api/cmd', { target: 'all', action: 'uninstall' }); toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok); setTimeout(refresh, 1500); }
-  catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-
-async function uninstallOne() {
-  if (!curPc || curPc.master) return;
-  if (!askOchir(curPc.name + ' (' + curPc.ip + ') — Slave dasturi o\'chiriladi.\nKompyuter boshqaruvdan chiqadi.\n\nDavom etilsinmi?')) return;
-  try { const r = await post('/api/cmd', { target: curPc.ip, action: 'uninstall' }); toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok); closePc(); }
-  catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-
-async function updateSlaves(f) {
-  const n = S ? S.pcs.filter(p => !p.master).length : 0;
-  if (!confirm('«' + f.name + '» — Slave dasturining yangi versiyasi.\nBarcha ' + n + ' ta o\'quvchi kompyuteri yangilanadi (ikkala xonada ham).\n\nDavom etilsinmi?')) return;
-  $('fileStatus').textContent = '📥 Slave yangilanmoqda…';
-  try {
-    const r = await api('/api/update_slave', { method: 'POST', body: f });
-    toast((r.ok ? '✅ ' : '⚠️ ') + r.text, !r.ok);
-    $('fileStatus').textContent = r.text;
-  } catch (e) { toast('❌ Xato: ' + e.message, true); $('fileStatus').textContent = ''; }
-}
-$('slaveInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) updateSlaves(f); };
-
-async function uninstallMaster() {
-  if (!askOchir('Master dasturi BUTUNLAY o\'chiriladi:\n• avtoishga tushirish vazifasi\n• C:\\ProgramData\\ClassroomControl papkasi (sozlamalar, nomlar, xonalar)\n• firewall qoidalari, Start menyudagi yorliq\n• Telegram bot ham to\'xtaydi\n\nO\'quvchi kompyuterlaridagi Slave\'lar qoladi.\n\nDavom etilsinmi?')) return;
-  try {
-    const r = await post('/api/uninstall_master', { confirm: 'OCHIR' });
-    toast((r.ok ? '🗑 ' : '⚠️ ') + r.text, !r.ok);
-    if (r.ok) { closePc(); setTimeout(() => { try { window.close(); } catch (e) {} }, 3000); }
-  } catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-
-async function rename() {
-  if (!curPc) return;
-  const n = $('pcName').value.trim();
-  try {
-    await post('/api/name', { ip: curPc.ip, name: n || '-' });
-    toast(n ? '✏️ Nom saqlandi: ' + n : '✏️ Nom olib tashlandi');
-    closePc(); refresh();
-  } catch (e) { toast('❌ Xato: ' + e.message, true); }
-}
-
-// ---- fayl yuborish ----
-function hexName(s) {
-  return Array.from(new TextEncoder().encode(s)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
-async function sendFiles(files) {
-  const target = $('fileTarget').value || 'all';
-  for (const f of files) {
-    // Slave.exe / "Slave (1).exe" — ish stoliga emas, yangilanish sifatida
-    if (/^slave.*\.exe$/i.test(f.name)) { await updateSlaves(f); continue; }
-    if (f.size > 50 * 1024 * 1024) { toast('❌ ' + f.name + ' — 50 MB dan katta', true); continue; }
-    $('fileStatus').textContent = '📤 ' + f.name + ' yuborilmoqda…';
-    try {
-      const r = await api('/api/file?target=' + encodeURIComponent(target),
-        { method: 'POST', headers: { 'X-Name': hexName(f.name) }, body: f });
-      toast((r.ok ? '✅ ' : '⚠️ ') + r.text, !r.ok);
-      $('fileStatus').textContent = r.text;
-    } catch (e) {
-      toast('❌ ' + f.name + ': ' + e.message, true);
-      $('fileStatus').textContent = '';
-    }
-  }
-}
-const drop = $('drop');
-drop.onclick = () => $('fileInput').click();
-$('fileInput').onchange = e => { sendFiles([...e.target.files]); e.target.value = ''; };
-drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
-drop.ondragleave = () => drop.classList.remove('over');
-drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); sendFiles([...e.dataTransfer.files]); };
-// oynaning boshqa joyiga tashlansa — brauzer faylni ochib yubormasin
-window.addEventListener('dragover', e => e.preventDefault());
-window.addEventListener('drop', e => e.preventDefault());
 
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { closePc(); closeViewer(); } });
 
-refresh();
-setInterval(() => { if (!document.hidden && !$('pcModal').classList.contains('show')) refresh(); }, 5000);
+// ---------- boshlash ----------
+setTheme(ls('cc_theme') === 'dark');
+{ const v = ls('cc_speed'); if (v) $('shotSpeed').value = v; }
+view = ls('cc_view') || 'scr';
+refresh().then(() => go(ls('cc_page') || 'home'));
+setInterval(() => { if (!document.hidden && !$('pcModal').classList.contains('show')) refresh(); }, 4000);
 </script>
 </body>
 </html>

@@ -472,6 +472,85 @@ pub fn message_box(text: &str) {
 }
 
 // =============================================
+// HODISALAR: "Parta 4 — Roblox yopildi" (slave -> master -> panel/bot)
+// =============================================
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Event {
+    /// unix vaqt (soniya)
+    pub t: u64,
+    /// taqiq | blok | niqob | imtihon | ...
+    pub kind: String,
+    pub text: String,
+}
+
+static EVENTS: OnceLock<Mutex<Vec<Event>>> = OnceLock::new();
+static EVENT_LAST: OnceLock<Mutex<std::collections::HashMap<String, u64>>> = OnceLock::new();
+
+fn events_q() -> &'static Mutex<Vec<Event>> { EVENTS.get_or_init(|| Mutex::new(Vec::new())) }
+
+/// Hodisa qo'shish. Bir xil hodisa 60 soniyada bir martadan ko'p yozilmaydi
+/// (o'quvchi o'yinni qayta-qayta ochsa, ro'yxat to'lib ketmasin).
+pub fn push_event(kind: &str, text: &str) {
+    let now = now_secs();
+    let key = format!("{}|{}", kind, text);
+    {
+        let mut last = EVENT_LAST.get_or_init(|| Mutex::new(std::collections::HashMap::new())).lock().unwrap();
+        if let Some(t) = last.get(&key) { if now.saturating_sub(*t) < 60 { return; } }
+        if last.len() > 500 { last.clear(); }
+        last.insert(key, now);
+    }
+    let mut q = events_q().lock().unwrap();
+    q.push(Event { t: now, kind: kind.to_string(), text: text.to_string() });
+    if q.len() > 200 { let n = q.len() - 200; q.drain(0..n); }
+}
+
+/// Navbatdagi hodisalarni olish (master'ga yuborish uchun)
+pub fn take_events() -> Vec<Event> { std::mem::take(&mut *events_q().lock().unwrap()) }
+
+/// Yuborilmagan hodisalarni navbatga qaytarish
+pub fn return_events(mut v: Vec<Event>) {
+    let mut q = events_q().lock().unwrap();
+    v.append(&mut q);
+    if v.len() > 200 { let n = v.len() - 200; v.drain(0..n); }
+    *q = v;
+}
+
+/// Dastur qaysi taqiq toifasiga kiradi (masalan "🎮 O'yinlar")
+pub fn category_title(name: &str) -> Option<&'static str> {
+    BLOCK_CATEGORIES.iter().find(|(_, _, items)| items.iter().any(|e|
+        if e.ends_with(".exe") { name == *e } else { name.contains(e) }
+    )).map(|(_, t, _)| *t)
+}
+
+/// Klaviatura bloki hozir qo'yilganmi
+pub fn input_block_active() -> bool { block_flag_path().exists() }
+
+/// "roblox_player.exe" -> "Roblox_player"
+fn short_name(name: &str) -> String {
+    let s = name.strip_suffix(".exe").unwrap_or(name);
+    let mut c = s.chars();
+    match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() }
+}
+
+// =============================================
+// NAZORAT HOLATINI ESLAB QOLISH
+// =============================================
+// Master o'chiq bo'lsa ham (o'qituvchi kelmagan kun) kompyuter qayta yoqilganda
+// nazorat oxirgi holatida ishlayveradi. Master ulanganda uning holati ustun.
+fn monitor_flag_path() -> PathBuf { install_dir().join("monitor.flag") }
+
+pub fn save_monitor_flag(on: bool) {
+    if on {
+        let _ = fs::create_dir_all(install_dir());
+        let _ = fs::write(monitor_flag_path(), "1");
+    } else {
+        let _ = fs::remove_file(monitor_flag_path());
+    }
+}
+
+pub fn load_monitor_flag() -> bool { monitor_flag_path().exists() }
+
+// =============================================
 // KLAVIATURA BLOKINI ESLAB QOLISH
 // =============================================
 // Kompyuter qayta yoqilsa, Slave yangilansa yoki hisob almashsa — blok qayta tushadi.
@@ -677,7 +756,11 @@ pub fn scan_installed_programs() -> Vec<String> {
         "helper", "service", "repair", "diagnos", "feedback", "elevat", "register",
         "proxy", "server", "bootstrap", "setlang", "appcert", "appverif", "msoasb",
         "msoev", "ocpubmgr", "officec2r", "integrator", "msosync", "licens", "activat",
-        "debug", "dbgview", "recovery", "cleanmgr", "charmap", "tabtip", "agent"];
+        "debug", "dbgview", "recovery", "cleanmgr", "charmap", "tabtip", "agent",
+        // keraksiz yozuvlar: yordam, hujjat, sayt havolalari, fon yordamchilari
+        "readme", "help", "manual", "document", "website", "changelog", "release",
+        "notif", "tray", "telemetry", "watchdog", "migrat", "remove", "config",
+        "monitor", "launcherhelper", "update", "upgrade", "sandbox", "host.exe"];
     const BLOCK: &[&str] = &["cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe",
         "regedit.exe", "mmc.exe", "msconfig.exe", "taskmgr.exe", "control.exe",
         "explorer.exe", "rundll32.exe", "msiexec.exe", "wscript.exe", "cscript.exe",
@@ -1666,11 +1749,13 @@ pub async fn exam_monitor(enabled: Arc<Mutex<bool>>) {
         
         if let Some(p) = get_foreground_process() {
             let fname = p.rsplit('\\').next().unwrap_or(&p).to_lowercase();
-            if system_safe.iter().any(|s| fname == *s) { continue; }
-            if allowed.iter().any(|s| fname == *s) { continue; }
+            let lp = p.to_lowercase();
+            if system_safe.iter().any(|s| fname == *s) && genuine_exe(&lp, &fname) { continue; }
+            if allowed.iter().any(|s| fname == *s) && genuine_exe(&lp, &fname) { continue; }
             
             if last.elapsed() > Duration::from_secs(2) {
                 write_log(&format!("EXAM VIOLATION: {} | {}", fname, p));
+                push_event("imtihon", &format!("imtihonda boshqa oyna: {}", short_name(&fname)));
                 minimize_foreground();
                 last = std::time::Instant::now();
             }
@@ -1827,6 +1912,162 @@ fn is_descendant_of(sys: &System, p: &sysinfo::Process, me: sysinfo::Pid) -> boo
     false
 }
 
+// =============================================
+// NAZORAT REJIMI: YUMSHOQ (faqat taqiqlanganlar yopiladi) / QATTIQ (faqat ruxsat berilganlar)
+// =============================================
+/// Taqiqlanadigan dasturlar toifalari: (id, nomi, ro'yxat).
+/// ".exe" bilan tugagan yozuv — aniq nom; qolganlari — nom ichida uchrasa (masalan "roblox").
+pub const BLOCK_CATEGORIES: &[(&str, &str, &[&str])] = &[
+    ("games", "🎮 O'yinlar", &[
+        "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "roblox", "minecraft", "tlauncher",
+        "battle.net", "galaxyclient.exe", "eadesktop.exe", "origin.exe", "ubisoftconnect.exe", "upc.exe",
+        "riotclient", "valorant", "leagueclient", "dota2.exe", "cs2.exe", "csgo.exe", "gta5.exe",
+        "gtavlauncher.exe", "fortnite", "pubg", "genshinimpact.exe", "brawlhalla", "wot.exe",
+        "worldoftanks", "standoff", "solitaire.exe", "freecell.exe", "spider.exe", "pinball",
+        "angrybirds", "plantsvszombies", "subwaysurf", "candycrush", "geometrydash", "terraria.exe",
+        "among us.exe", "fallguys", "rocketleague", "warthunder", "aces.exe", "cheatengine",
+    ]),
+    ("messengers", "💬 Messenjerlar", &[
+        "telegram.exe", "whatsapp.exe", "discord.exe", "viber.exe", "signal.exe", "imo.exe",
+        "skype.exe", "messenger.exe", "instagram.exe", "tiktok",
+    ]),
+    ("ai", "🤖 AI ilovalar", &[
+        "chatgpt.exe", "claude.exe", "copilot.exe", "deepseek", "perplexity", "gemini", "ollama",
+        "lm studio", "lmstudio", "jan.exe", "gpt4all",
+    ]),
+    ("remote", "🖥 Masofadan ulanish", &[
+        "anydesk.exe", "teamviewer.exe", "rustdesk.exe", "ammyy", "aeroadmin.exe", "radmin",
+        "supremo.exe", "ultraviewer", "parsec.exe", "remoting_host.exe", "getscreen", "assistant.exe",
+    ]),
+    ("browsers", "🌐 Boshqa brauzerlar va VPN", &[
+        "firefox.exe", "opera.exe", "browser.exe", "vivaldi.exe", "tor.exe", "firefox_portable",
+        "psiphon", "hotspotshield", "protonvpn", "windscribe", "openvpn", "outline", "v2ray",
+        "nekoray", "hiddify", "cloudflare warp.exe", "urban vpn", "planet vpn", "turbovpn",
+    ]),
+    ("other", "🎵 Musiqa, torrent, emulyatorlar", &[
+        "spotify.exe", "utorrent", "bittorrent", "qbittorrent", "pcsx2", "dolphin.exe", "rpcs3",
+        "yuzu", "ryujinx", "retroarch", "bluestacks", "hd-player.exe", "nox.exe", "ldplayer",
+        "memu", "virtualbox", "vmware",
+    ]),
+];
+
+/// None — qattiq rejim (faqat ruxsat berilganlar ishlaydi); Some(ro'yxat) — yumshoq
+/// (faqat ro'yxatdagilar yopiladi). Master'dan keladi, faylda eslab qolinadi.
+static SOFT_BLOCK: OnceLock<Mutex<Option<Vec<String>>>> = OnceLock::new();
+
+fn soft_path() -> PathBuf { install_dir().join("soft_mode.json") }
+
+fn soft_block() -> &'static Mutex<Option<Vec<String>>> {
+    SOFT_BLOCK.get_or_init(|| Mutex::new(
+        fs::read_to_string(soft_path()).ok()
+            .and_then(|c| serde_json::from_str::<Option<Vec<String>>>(&c).ok())
+            .flatten()))
+}
+
+/// Rejimni o'rnatish (o'zgarmagan bo'lsa — hech narsa qilmaydi)
+pub fn set_soft_block(v: Option<Vec<String>>) {
+    let mut cur = soft_block().lock().unwrap();
+    if *cur == v { return; }
+    write_log(&match &v {
+        Some(l) => format!("Nazorat rejimi: YUMSHOQ ({} ta taqiqlangan nom)", l.len()),
+        None => "Nazorat rejimi: QATTIQ (faqat ruxsat berilganlar)".to_string(),
+    });
+    let _ = fs::create_dir_all(install_dir());
+    let _ = fs::write(soft_path(), serde_json::to_string(&v).unwrap_or_default());
+    *cur = v;
+}
+
+fn soft_matches(list: &[String], name: &str) -> bool {
+    list.iter().any(|e| if e.ends_with(".exe") { name == e } else { name.contains(e.as_str()) })
+}
+
+// =============================================
+// NIQOBLANGAN DASTURLAR: o'yin.exe -> chrome.exe
+// =============================================
+// Har bir .exe ichida "asl nomi" yozilgan (OriginalFilename / InternalName).
+// Fayl qayta nomlansa ham u o'zgarmaydi: o'yinni chrome.exe deb nomlasa,
+// ichida baribir "game.exe" turadi. Qoida:
+//   - C:\Windows ichida — ishonamiz;
+//   - asl nomi bor va mos keladi — ishonamiz;
+//   - asl nomi bor, lekin boshqa — NIQOB;
+//   - asl nomi yo'q: Program Files ichida — ishonamiz, boshqa joyda (Ish stoli,
+//     Yuklanmalar, fleshka...) — NIQOB.
+// Natija fayl (yo'l, hajm, o'zgargan vaqt) bo'yicha eslab qolinadi — tez ishlaydi.
+
+static GENUINE_CACHE: OnceLock<Mutex<std::collections::HashMap<(String, u64, u64), bool>>> = OnceLock::new();
+
+/// .exe ichidagi asl nomlar (kichik harflarda). Versiya ma'lumoti yo'q bo'lsa — None.
+fn exe_original_names(path: &str) -> Option<Vec<String>> {
+    use windows::Win32::Storage::FileSystem as fsw;
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let size = fsw::GetFileVersionInfoSizeW(PCWSTR(wide.as_ptr()), None);
+        if size == 0 { return None; }
+        let mut data = vec![0u8; size as usize];
+        fsw::GetFileVersionInfoW(PCWSTR(wide.as_ptr()), 0, size, data.as_mut_ptr() as *mut _).ok()?;
+
+        let query = |sub: &str| -> Option<(*mut std::ffi::c_void, u32)> {
+            let q: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut p: *mut std::ffi::c_void = std::ptr::null_mut();
+            let mut len = 0u32;
+            if fsw::VerQueryValueW(data.as_ptr() as *const _, PCWSTR(q.as_ptr()), &mut p, &mut len).as_bool()
+                && !p.is_null() && len > 0 { Some((p, len)) } else { None }
+        };
+
+        let mut langs: Vec<(u16, u16)> = Vec::new();
+        if let Some((p, len)) = query("\\VarFileInfo\\Translation") {
+            let arr = std::slice::from_raw_parts(p as *const u16, (len as usize / 4) * 2);
+            for c in arr.chunks(2) { if c.len() == 2 { langs.push((c[0], c[1])); } }
+        }
+        langs.extend([(0x0409, 0x04B0), (0x0409, 0x04E4), (0x0000, 0x04B0)]);
+
+        let mut names: Vec<String> = Vec::new();
+        for (l, c) in langs {
+            for key in ["OriginalFilename", "InternalName"] {
+                if let Some((p, len)) = query(&format!("\\StringFileInfo\\{:04x}{:04x}\\{}", l, c, key)) {
+                    let s = String::from_utf16_lossy(std::slice::from_raw_parts(p as *const u16, len as usize));
+                    let s = s.trim_end_matches('\0').trim().to_lowercase();
+                    if !s.is_empty() && !names.contains(&s) { names.push(s); }
+                }
+            }
+        }
+        if names.is_empty() { None } else { Some(names) }
+    }
+}
+
+/// Jarayon haqiqatan shu nomdagi dasturmi (path va name — kichik harflarda)
+pub fn genuine_exe(path: &str, name: &str) -> bool {
+    if path.is_empty() { return true; } // yo'lni o'qib bo'lmadi (himoyalangan tizim jarayoni)
+    if path.starts_with("c:\\windows\\") { return true; }
+
+    let meta = fs::metadata(path).ok();
+    let key = (
+        path.to_string(),
+        meta.as_ref().map(|m| m.len()).unwrap_or(0),
+        meta.as_ref().and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()).unwrap_or(0),
+    );
+    let cache = GENUINE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(v) = cache.lock().unwrap().get(&key) { return *v; }
+
+    let stem = name.strip_suffix(".exe").unwrap_or(name);
+    let ok = match exe_original_names(path) {
+        Some(names) => names.iter().any(|n| {
+            let n = n.trim_end_matches(".mui");
+            n == name || n == stem || n.strip_suffix(".exe") == Some(stem)
+        }),
+        None => path.starts_with("c:\\program files"),
+    };
+    if !ok {
+        write_log(&format!("NIQOB aniqlandi: {} | {}", name, path));
+    }
+    let mut c = cache.lock().unwrap();
+    if c.len() > 5000 { c.clear(); }
+    c.insert(key, ok);
+    ok
+}
+
 pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bool>>) {
     let mut sys = System::new_all();
     let me = sysinfo::get_current_pid().ok();
@@ -1842,6 +2083,7 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
         }
         sys.refresh_processes();
         let w = wl.lock().unwrap().clone();
+        let soft = soft_block().lock().unwrap().clone();
 
         for (pid, p) in sys.processes() {
             let name = p.name().to_lowercase();
@@ -1849,8 +2091,22 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
 
             if name == "slave.exe" || name == "master.exe" { continue; }
             if let Some(me) = me { if is_descendant_of(&sys, p, me) { continue; } }
-            if w.contains(&name) { continue; }
-            if is_system_exe(&path, &name, &controllable) { continue; }
+            // Ruxsat berilgan nom — lekin haqiqatan o'sha dasturmi? (o'yinni "chrome.exe" deb
+            // qayta nomlash orqali aldashning oldini olish)
+            let disguised = w.contains(&name) && !genuine_exe(&path, &name);
+            if w.contains(&name) && !disguised { continue; }
+            let banned = match &soft {
+                // YUMSHOQ: faqat taqiqlanganlar (va niqoblanganlar) yopiladi
+                Some(list) => {
+                    if !disguised && !soft_matches(list, &name) { continue; }
+                    !disguised
+                }
+                // QATTIQ: ruxsat berilmagan hamma narsa (tizimnikidan tashqari)
+                None => {
+                    if !disguised && is_system_exe(&path, &name, &controllable) { continue; }
+                    false
+                }
+            };
             if name == "msedge.exe" && is_panel_window(&sys, p) { continue; }
             // 0-sessiya = Windows xizmatlari (ovoz/video drayveri, antivirus, printer...).
             // O'quvchi ularni ochmaydi — ularga tegilmaydi.
@@ -1858,7 +2114,18 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
 
             let killed = p.kill_with(sysinfo::Signal::Kill) == Some(true);
             if killed {
-                let kind = if BLOCKED_PATTERNS.iter().any(|b| name.contains(b)) { "BLOCKED PATTERN" } else { "BLOCKED" };
+                if disguised {
+                    push_event("niqob", &format!("niqob ushlandi: {} (boshqa dastur shu nom bilan)", name));
+                } else if banned {
+                    push_event("taqiq", &format!("{} yopildi{}", short_name(&name),
+                        category_title(&name).map(|c| format!(" · {}", c)).unwrap_or_default()));
+                } else {
+                    push_event("blok", &format!("{} yopildi (ruxsat berilmagan)", short_name(&name)));
+                }
+                let kind = if disguised { "NIQOBLANGAN (boshqa dastur shu nom bilan)" }
+                    else if banned { "TAQIQLANGAN" }
+                    else if BLOCKED_PATTERNS.iter().any(|b| name.contains(b)) { "BLOCKED PATTERN" }
+                    else { "BLOCKED" };
                 write_log(&format!("{}: {} | {}", kind, name, path));
             }
         }
@@ -2117,8 +2384,8 @@ pub fn apply_command(
             w.retain(|n| sys.contains(&n.as_str()));
             save_whitelist(&w);
         },
-        "on" => { *en.lock().unwrap() = true; },
-        "off" => { *en.lock().unwrap() = false; },
+        "on" => { *en.lock().unwrap() = true; save_monitor_flag(true); },
+        "off" => { *en.lock().unwrap() = false; save_monitor_flag(false); },
         "shutdown" => {
             let _ = std::process::Command::new("shutdown").args(["/s","/t","30"])
                 .creation_flags(CREATE_NO_WINDOW).spawn();
@@ -2162,6 +2429,12 @@ pub fn apply_command(
             apply_strict_sites(&sites);
         }
         "strict_off" => { remove_strict_sites(); }
+        "mode_soft" => {
+            let list: Vec<String> = cmd.program.as_deref().unwrap_or("")
+                .lines().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+            set_soft_block(Some(list));
+        }
+        "mode_strict" => { set_soft_block(None); }
         "exe_block_on" => { let _ = block_exe_installers(); }
         "exe_block_off" => { let _ = unblock_exe_installers(); },
         "full_reset_now" => { perform_full_reset(); *exam.lock().unwrap() = false; }
