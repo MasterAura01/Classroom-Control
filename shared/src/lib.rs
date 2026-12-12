@@ -246,7 +246,7 @@ pub fn system_processes() -> Vec<&'static str> {
         "audiodg.exe","spoolsv.exe",
         "wudfhost.exe","wmiprvse.exe","useroobebroker.exe",
         "logonui.exe","userinit.exe","backgroundtaskhost.exe",
-        "master.exe","slave.exe","slave_new.exe",
+        "master.exe","slave.exe","slave_new.exe","slavehelper.exe",
         // powershell.exe / cmd.exe / taskmgr.exe bu yerda YO'Q: o'quvchi ular orqali
         // nazoratni aylanib o'tardi. Dasturning o'zi chaqirganlari "bola jarayon"
         // sifatida monitor_processes da baribir o'tkazib yuboriladi.
@@ -811,7 +811,7 @@ pub fn scan_installed_programs() -> Vec<String> {
     const BLOCK: &[&str] = &["cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe",
         "regedit.exe", "mmc.exe", "msconfig.exe", "taskmgr.exe", "control.exe",
         "explorer.exe", "rundll32.exe", "msiexec.exe", "wscript.exe", "cscript.exe",
-        "conhost.exe", "slave.exe", "master.exe"];
+        "conhost.exe", "slave.exe", "master.exe", "slavehelper.exe"];
     let out = match std::process::Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", SCAN_PS])
         .creation_flags(CREATE_NO_WINDOW).output() {
@@ -2048,7 +2048,7 @@ pub async fn monitor_processes(wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bo
             let name = p.name().to_lowercase();
             let path = p.exe().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
 
-            if name == "slave.exe" || name == "master.exe" { continue; }
+            if name == "slave.exe" || name == "master.exe" || name == "slavehelper.exe" { continue; }
             if let Some(me) = me { if is_descendant_of(&sys, p, me) { continue; } }
             // Ruxsat berilgan nom — lekin haqiqatan o'sha dasturmi? (o'yinni "chrome.exe" deb
             // qayta nomlash orqali aldashning oldini olish)
