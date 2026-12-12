@@ -9,6 +9,10 @@ use shared::*;
 use tokio::time::{sleep, Duration};
 use sha2::{Sha256, Digest};
 
+/// SlaveHelper.exe — Slave.exe ichiga joylashtirilgan (compile-time).
+/// Build tartibi: 1) cargo build --release -p slave-helper  2) cargo build --release -p slave
+const HELPER_EXE: &[u8] = include_bytes!("../../target/release/slave-helper.exe");
+
 /// Hozirgi master manzili (xona javobini yuborish uchun)
 static CURRENT_MASTER: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
 
@@ -524,18 +528,23 @@ write_log(&format!("HTTP server on {}", SLAVE_PORT));
     // Slave — SYSTEM sifatida (kompyuter yonganda, hisob almashsa ham ishlaydi)
     install_task_system("ClassroomSlave", &target);
 
-    // Helper — foydalanuvchi sessiyasida (screenshot, mute, block_input uchun)
-    let helper_src = exe.parent().unwrap_or(std::path::Path::new(".")).join("SlaveHelper.exe");
+    // Helper — Slave.exe ichidan chiqariladi va o'rnatiladi
     let helper_target = install_dir().join("SlaveHelper.exe");
-    if helper_src.exists() {
-        install_copy(&helper_src, &helper_target, "SlaveHelper.exe");
-        let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
-            &format!("Add-MpPreference -ExclusionPath '{}'", helper_target.display())])
-            .creation_flags(CREATE_NO_WINDOW).output();
-        install_helper_task("ClassroomHelper", &helper_target);
-        write_log("Helper o'rnatildi");
-    } else {
-        write_log(&format!("OGOHLANTIRISH: SlaveHelper.exe topilmadi ({}). Helper o'rnatilmadi — screenshot va GUI ishlamaydi.", helper_src.display()));
+    // Eski nusxani to'xtatish
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", "SlaveHelper.exe"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    match fs::write(&helper_target, HELPER_EXE) {
+        Ok(_) => {
+            write_log(&format!("Helper chiqarildi: {} ({} bayt)", helper_target.display(), HELPER_EXE.len()));
+            let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
+                &format!("Add-MpPreference -ExclusionPath '{}'", helper_target.display())])
+                .creation_flags(CREATE_NO_WINDOW).output();
+            install_helper_task("ClassroomHelper", &helper_target);
+            write_log("Helper o'rnatildi");
+        }
+        Err(e) => write_log(&format!("XATO: Helper yozilmadi: {}", e)),
     }
 
     std::process::exit(0);
