@@ -573,7 +573,7 @@ pub fn category_title(name: &str) -> Option<&'static str> {
 pub fn input_block_active() -> bool { block_flag_path().exists() }
 
 /// "roblox_player.exe" -> "Roblox_player"
-fn short_name(name: &str) -> String {
+pub fn short_name(name: &str) -> String {
     let s = name.strip_suffix(".exe").unwrap_or(name);
     let mut c = s.chars();
     match c.next() { Some(f) => f.to_uppercase().collect::<String>() + c.as_str(), None => String::new() }

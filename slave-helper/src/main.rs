@@ -24,6 +24,8 @@ async fn main() {
     }
 
     write_log(&format!("=== HELPER STARTED (port={}) ===", HELPER_PORT));
+    // Klaviatura bloki foydalanuvchi sessiyasida bo'lishi kerak — qayta yoqilgach tiklaymiz
+    restore_input_block();
 
     // Ekran rasmi
     let screen = warp::get()

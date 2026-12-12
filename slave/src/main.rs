@@ -52,6 +52,50 @@ const GUI_ACTIONS: &[&str] = &[
     "block_input_on", "block_input_off", "mute", "unmute", "volume", "message",
 ];
 
+/// Imtihon nazorati. Slave SYSTEM sessiyasida ishlaydi va u yerda oyna yo'q,
+/// shuning uchun oldingi oyna Helper'dan olinadi va kichraytirish ham Helper orqali.
+async fn exam_monitor_via_helper(enabled: Arc<Mutex<bool>>) {
+    let system_safe = [
+        "explorer.exe", "dwm.exe", "svchost.exe", "csrss.exe",
+        "winlogon.exe", "lsass.exe", "services.exe", "wininit.exe",
+        "ctfmon.exe", "sihost.exe", "taskhostw.exe", "fontdrvhost.exe",
+        "searchui.exe", "searchhost.exe", "searchapp.exe",
+        "applicationframehost.exe", "runtimebroker.exe",
+        "textinputhost.exe", "conhost.exe", "dllhost.exe",
+        "rundll32.exe", "smss.exe", "taskmgr.exe", "userinit.exe",
+        "slavehelper.exe",
+    ];
+    let allowed = [
+        "chrome.exe", "msedge.exe", "brave.exe",
+        "slave.exe", "master.exe",
+        "winword.exe", "excel.exe", "powerpnt.exe",
+    ];
+    let mut last = std::time::Instant::now();
+    loop {
+        sleep(Duration::from_millis(500)).await;
+        if !*enabled.lock().unwrap() { continue; }
+
+        let p = match helper_get("foreground").await.ok()
+            .and_then(|b| serde_json::from_slice::<Option<String>>(&b).ok())
+            .flatten()
+        {
+            Some(p) => p,
+            None => continue,
+        };
+        let fname = p.rsplit('\\').next().unwrap_or(&p).to_lowercase();
+        let lp = p.to_lowercase();
+        if system_safe.iter().any(|s| fname == *s) && genuine_exe(&lp, &fname) { continue; }
+        if allowed.iter().any(|s| fname == *s) && genuine_exe(&lp, &fname) { continue; }
+
+        if last.elapsed() > Duration::from_secs(2) {
+            write_log(&format!("EXAM VIOLATION: {} | {}", fname, p));
+            push_event("imtihon", &format!("imtihonda boshqa oyna: {}", short_name(&fname)));
+            let _ = helper_post("minimize", Vec::new()).await;
+            last = std::time::Instant::now();
+        }
+    }
+}
+
 fn current_master() -> &'static Mutex<String> {
     CURRENT_MASTER.get_or_init(|| Mutex::new(String::new()))
 }
@@ -396,7 +440,7 @@ async fn main() {
         let w1=wl.clone(); let e1=en.clone();
         tokio::spawn(async move { monitor_processes(w1, e1).await });
         let ex1=exam.clone();
-        tokio::spawn(async move { exam_monitor(ex1).await });
+        tokio::spawn(async move { exam_monitor_via_helper(ex1).await });
 
         let w2=wl.clone(); let e2=en.clone(); let ex2=exam.clone();
         let sec_cmd = secret.clone();
