@@ -152,10 +152,7 @@ fn programs_keyboard(
             InlineKeyboardButton::callback("📋 Dasturlar ›", "menu:apps"),
             InlineKeyboardButton::callback("⚙️ Sozlamalar ›", "menu:settings"),
         ],
-        vec![
-            InlineKeyboardButton::callback("🔔 Hodisalar", "events"),
-            InlineKeyboardButton::callback("🔄 Yangilash", "menu:programs"),
-        ],
+        vec![InlineKeyboardButton::callback("🔔 Hodisalar", "events")],
     ])
 }
 
@@ -273,18 +270,11 @@ fn computers_keyboard(
         InlineKeyboardButton::callback("💬 Xabar", "msg:all"),
     ]);
     rows.push(vec![
-        InlineKeyboardButton::callback("🔊 Ovoz", "menu:vol"),
         InlineKeyboardButton::callback("📸 Ekranlar", "shots:all"),
-        InlineKeyboardButton::callback("⚡ Quvvat", "menu:power"),
-    ]);
-    rows.push(vec![
         InlineKeyboardButton::callback("📤 Fayl", "menu:sendhelp"),
         InlineKeyboardButton::callback("📍 Xona so'rash", "identify"),
     ]);
-    rows.push(vec![
-        InlineKeyboardButton::callback("⬅️ Orqaga", "menu:programs"),
-        InlineKeyboardButton::callback("🏠 Menyu", "menu:programs"),
-    ]);
+    rows.push(vec![InlineKeyboardButton::callback("🏠 Menyu", "menu:programs")]);
     InlineKeyboardMarkup::new(rows)
 }
 
@@ -399,10 +389,7 @@ fn protect_keyboard(exam_on: bool, exe_block_on: bool) -> InlineKeyboardMarkup {
             if exe_block_on { "🚫 O'rnatuvchi/o'yin blok ✅" } else { "🚫 O'rnatuvchi/o'yin blok ❌" },
             if exe_block_on { "all:exe_block_off" } else { "all:exe_block_on" },
         )],
-        vec![
-            InlineKeyboardButton::callback("⬅️ Orqaga", "menu:programs"),
-            InlineKeyboardButton::callback("🔔 Hodisalar", "events"),
-        ],
+        vec![InlineKeyboardButton::callback("⬅️ Orqaga", "menu:programs")],
     ])
 }
 
