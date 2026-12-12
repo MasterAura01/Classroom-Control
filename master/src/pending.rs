@@ -25,8 +25,23 @@ fn now() -> u64 {
 }
 fn exe_path() -> std::path::PathBuf { install_dir().join("slave_pending.exe") }
 
+/// Kutilayotgan yangilanish shuncha kundan keyin eskirgan hisoblanadi va o'chiriladi
+/// (aks holda keyinroq qo'lda o'rnatilgan yangi Slave'ni eski nusxa bilan almashtirib yuborardi).
+const MAX_AGE_DAYS: u64 = 14;
+
+fn age_days() -> Option<u64> {
+    fs::metadata(exe_path()).ok()?.modified().ok()?
+        .elapsed().ok().map(|d| d.as_secs() / 86_400)
+}
+
 fn cell() -> &'static Mutex<Option<Pending>> {
     P.get_or_init(|| {
+        if let Some(d) = age_days() {
+            if d >= MAX_AGE_DAYS {
+                let _ = fs::remove_file(exe_path());
+                write_log(&format!("Kutilayotgan yangilanish eskirgan ({} kun) — o'chirildi", d));
+            }
+        }
         let p = fs::read(exe_path()).ok().filter(|b| b.len() > 1024).map(|b| {
             let mut h = Sha256::new();
             h.update(&b);
