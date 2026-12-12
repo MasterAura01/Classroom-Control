@@ -112,17 +112,41 @@ async fn main() {
             Ok::<_, warp::Rejection>(warp::reply::with_status("ok", warp::http::StatusCode::OK))
         });
 
-    let routes = screen
-        .or(reset_user)
-        .or(command)
-        .or(identify)
-        .or(file)
-        .or(minimize)
-        .or(foreground);
+    // Faqat Slave biladigan belgi bilan kelgan so'rovlar qabul qilinadi
+    let auth = warp::header::optional::<String>("x-local")
+        .and_then(|h: Option<String>| async move {
+            if h.as_deref() == Some(helper_token().as_str()) {
+                Ok(())
+            } else {
+                Err(warp::reject::custom(Forbidden))
+            }
+        })
+        .untuple_one();
+
+    let routes = auth
+        .and(screen
+            .or(reset_user)
+            .or(command)
+            .or(identify)
+            .or(file)
+            .or(minimize)
+            .or(foreground))
+        .recover(|e: warp::Rejection| async move {
+            let code = if e.find::<Forbidden>().is_some() {
+                warp::http::StatusCode::FORBIDDEN
+            } else {
+                warp::http::StatusCode::NOT_FOUND
+            };
+            Ok::<_, std::convert::Infallible>(warp::reply::with_status("", code))
+        });
 
     // Faqat localhost — tashqaridan kira olmaydi
     warp::serve(routes).run(([127, 0, 0, 1], HELPER_PORT)).await;
 }
+
+#[derive(Debug)]
+struct Forbidden;
+impl warp::reject::Reject for Forbidden {}
 
 fn handle_gui_command(c: &SlaveCommand) {
     match c.action.as_str() {

@@ -1166,6 +1166,13 @@ pub fn reset_user_session_parts() {
     reset_windows_settings();
 }
 
+/// Slave va Helper o'rtasidagi maxfiy belgi. Helper faqat shu belgi bilan kelgan so'rovlarga
+/// javob beradi — kompyuterdagi boshqa dastur 8083 portga to'g'ridan-to'g'ri murojaat qila olmaydi.
+pub fn helper_token() -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(format!("ClassroomHelper|{}", DEFAULT_HTTP_SECRET).as_bytes()))
+}
+
 /// Helper'ga (127.0.0.1:HELPER_PORT) oddiy HTTP so'rov — qo'shimcha kutubxonasiz.
 fn ask_helper_reset() -> bool {
     use std::io::{Read, Write};
@@ -1175,7 +1182,9 @@ fn ask_helper_reset() -> bool {
         Err(_) => return false,
     };
     let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(60)));
-    let req = "POST /reset_user HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let req = format!(
+        "POST /reset_user HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Local: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        helper_token());
     if s.write_all(req.as_bytes()).is_err() { return false; }
     let mut buf = String::new();
     let _ = s.read_to_string(&mut buf);

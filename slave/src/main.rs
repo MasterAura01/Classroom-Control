@@ -22,8 +22,10 @@ static CURRENT_MASTER: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock:
 /// GUI operatsiyani Helper'ga yuborish (screenshot, mute, block_input va h.k.)
 /// Slave SYSTEM sifatida ishlaydi, GUI operatsiyalar faqat Helper orqali
 async fn helper_get(path: &str) -> Result<Vec<u8>, String> {
-    reqwest::get(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
-        .await.map_err(|e| format!("Helper: {}", e))?
+    reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
+        .header("X-Local", helper_token())
+        .send().await.map_err(|e| format!("Helper: {}", e))?
         .bytes().await.map(|b| b.to_vec())
         .map_err(|e| format!("Helper: {}", e))
 }
@@ -31,6 +33,7 @@ async fn helper_get(path: &str) -> Result<Vec<u8>, String> {
 async fn helper_post(path: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
     reqwest::Client::new()
         .post(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
+        .header("X-Local", helper_token())
         .body(body)
         .send().await.map_err(|e| format!("Helper: {}", e))?
         .bytes().await.map(|b| b.to_vec())
@@ -40,6 +43,7 @@ async fn helper_post(path: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
 async fn helper_post_with_header(path: &str, header: &str, hval: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
     reqwest::Client::new()
         .post(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
+        .header("X-Local", helper_token())
         .header(header, hval)
         .body(body)
         .send().await.map_err(|e| format!("Helper: {}", e))?
