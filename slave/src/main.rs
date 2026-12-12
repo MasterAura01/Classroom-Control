@@ -11,7 +11,7 @@ use sha2::{Sha256, Digest};
 
 /// SlaveHelper.exe — Slave.exe ichiga joylashtirilgan (compile-time).
 /// Build tartibi: 1) cargo build --release -p slave-helper  2) cargo build --release -p slave
-const HELPER_EXE: &[u8] = include_bytes!("../../target/release/slave-helper.exe");
+const HELPER_EXE: &[u8] = include_bytes!("../../target/release/SlaveHelper.exe");
 
 /// Hozirgi master manzili (xona javobini yuborish uchun)
 static CURRENT_MASTER: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
