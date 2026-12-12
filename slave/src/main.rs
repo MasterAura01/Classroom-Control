@@ -39,7 +39,8 @@ fn get_secret() -> String {
 }
 
 async fn get_master_ip() -> String {
-    if let Some(ip) = discover_master_ip(5).await {
+    // 10 soniya kutamiz — master har 10s da e'lon qiladi
+    if let Some(ip) = discover_master_ip(15).await {
         write_log(&format!("Discovery: MASTER_IP={}", ip));
         return ip;
     }
@@ -70,6 +71,7 @@ async fn register_loop(
             .json(&serde_json::json!({
                 "ch": ch,
                 "ip": current_ip,
+                "port": SLAVE_PORT,
                 "mac": mac,
                 "hostname": hostname,
                 "blocked": input_block_active(),
@@ -175,16 +177,24 @@ async fn register_loop(
                 if attempt % 6 == 0 {
                     write_log(&format!("Master unreachable, retry #{}", attempt));
                 }
-                // 2 marta javob bo'lmasa — master IP o'zgargan yoki master keyin yoqilgan:
-                // e'lonni qayta tinglaymiz (master har 30s e'lon qiladi)
+                // Javob bo'lmasa — master IP o'zgargan yoki master keyin yoqilgan:
+                // e'lonni qayta tinglaymiz (master har 10s da e'lon qiladi)
                 if fails >= 2 {
-                    if let Some(ip) = discover_master_ip(35).await {
+                    // Har safar 20s tinglaymiz — master 10s oralatib e'lon qiladi
+                    if let Some(ip) = discover_master_ip(20).await {
                         if ip != master_ip {
                             write_log(&format!("Discovery: yangi MASTER_IP={} (eski {})", ip, master_ip));
                             master_ip = ip;
                         }
                         fails = 0;
                         continue; // darhol ro'yxatdan o'tamiz
+                    }
+                    // Discovery ishlamadi — DEFAULT_MASTER_IP bilan urinib ko'ramiz
+                    if fails >= 4 && master_ip != DEFAULT_MASTER_IP {
+                        write_log(&format!("Fallback: DEFAULT_MASTER_IP={} ishlatiladi", DEFAULT_MASTER_IP));
+                        master_ip = DEFAULT_MASTER_IP.to_string();
+                        fails = 0;
+                        continue;
                     }
                 }
             }
@@ -416,7 +426,7 @@ async fn main() {
                 })
             });
 
-write_log(&format!("HTTP server on {}", MASTER_PORT));
+write_log(&format!("HTTP server on {}", SLAVE_PORT));
         // Ekran rasmi (JPEG): /screen?w=<eni>&q=<sifat> — faqat master so'raganda olinadi
         let screen = warp::get()
             .and(warp::path("screen"))
@@ -437,7 +447,7 @@ write_log(&format!("HTTP server on {}", MASTER_PORT));
                 Ok::<_, warp::Rejection>(resp.unwrap_or_default())
             });
 
-        warp::serve(cmd.or(update).or(ping).or(progs).or(file_route).or(screen)).run(([0,0,0,0], MASTER_PORT)).await;
+        warp::serve(cmd.or(update).or(ping).or(progs).or(file_route).or(screen)).run(([0,0,0,0], SLAVE_PORT)).await;
         return;
     }
 

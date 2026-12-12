@@ -34,12 +34,16 @@ use windows::core::PCWSTR;
 
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub const MASTER_PORT: u16 = 8080;
+pub const SLAVE_PORT: u16 = 8082;
 
 // =============================================
-// MASTER IP DISCOVERY (UDP broadcast)
+// MASTER IP DISCOVERY (UDP broadcast + multicast)
 // =============================================
 pub const DISCOVERY_PORT: u16 = 8081;
+pub const MULTICAST_ADDR: &str = "239.255.67.67"; // Classroom Control multicast guruhi
 
+/// Master IP'sini broadcast VA multicast orqali e'lon qiladi.
+/// Ikkalasi ham yuboriladi — broadcast mahalliy subnet uchun, multicast router orqali ham o'tadi.
 pub fn broadcast_master_ip() -> Result<String, String> {
     use std::net::UdpSocket;
 
@@ -53,13 +57,18 @@ pub fn broadcast_master_ip() -> Result<String, String> {
         .map_err(|e| format!("Broadcast: {}", e))?;
 
     let msg = format!("CLASSROOM_MASTER_IP={}", my_ip);
-    socket.send_to(msg.as_bytes(), format!("255.255.255.255:{}", DISCOVERY_PORT))
-        .map_err(|e| format!("Send: {}", e))?;
+
+    // 1) Broadcast — mahalliy subnet uchun
+    let _ = socket.send_to(msg.as_bytes(), format!("255.255.255.255:{}", DISCOVERY_PORT));
+
+    // 2) Multicast — router orqali ham o'tadi
+    let _ = socket.send_to(msg.as_bytes(), format!("{}:{}", MULTICAST_ADDR, DISCOVERY_PORT));
 
     Ok(my_ip)
 }
 
-/// Master har 30 soniyada e'lon qiladi — shuning uchun `secs` 35 bo'lsa, albatta eshitiladi.
+/// Master'ni topish: broadcast VA multicast ikkalasini ham tinglaydi.
+/// Uzluksiz ishlaydi — master qachon yonsa ham topadi.
 pub async fn discover_master_ip(secs: u64) -> Option<String> {
     use tokio::net::UdpSocket;
     use tokio::time::{timeout, Duration};
@@ -71,6 +80,13 @@ pub async fn discover_master_ip(secs: u64) -> Option<String> {
             return None;
         }
     };
+
+    // Multicast guruhiga qo'shilish
+    let mcast: std::net::Ipv4Addr = MULTICAST_ADDR.parse().unwrap();
+    let any = std::net::Ipv4Addr::UNSPECIFIED;
+    if let Err(e) = socket.join_multicast_v4(mcast, any) {
+        write_log(&format!("Multicast join xato: {} (broadcast bilan davom etiladi)", e));
+    }
 
     let mut buf = [0u8; 256];
     let result = timeout(Duration::from_secs(secs), socket.recv_from(&mut buf)).await;
@@ -2084,7 +2100,8 @@ pub fn unblock_exe_installers() -> Result<(), String> {
 fn firewall_rules(role: &str) -> Vec<(String, &'static str, u16)> {
     let mut v = vec![(format!("ClassroomControl-{}-TCP", role), "TCP", MASTER_PORT)];
     if role == "Slave" {
-        // Master'ni topish uchun UDP e'lonlar
+        v.push(("ClassroomControl-Slave-HTTP".to_string(), "TCP", SLAVE_PORT));
+        // Master'ni topish uchun UDP e'lonlar (broadcast + multicast)
         v.push((format!("ClassroomControl-{}-UDP", role), "UDP", DISCOVERY_PORT));
     }
     v

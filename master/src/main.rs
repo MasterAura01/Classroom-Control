@@ -21,6 +21,15 @@ mod botcfg;
 mod ssend;
 use ssend::SignedSend;
 
+/// Har bir slave'ning HTTP porti (register'dan keladi). Default: SLAVE_PORT.
+static SLAVE_PORTS: OnceLock<Mutex<HashMap<String, u16>>> = OnceLock::new();
+fn slave_ports() -> &'static Mutex<HashMap<String, u16>> {
+    SLAVE_PORTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn get_slave_port(ip: &str) -> u16 {
+    slave_ports().lock().unwrap().get(ip).copied().unwrap_or(SLAVE_PORT)
+}
+
 // =============================================
 // CONFIG
 // =============================================
@@ -586,7 +595,7 @@ async fn discover_slaves(my_ip: &str, subnet: &str) -> Vec<String> {
 
     let mut alive = Vec::new();
     for ip in found {
-        if let Ok(r) = http().get(format!("http://{}:{}/ping", ip, MASTER_PORT))
+        if let Ok(r) = http().get(format!("http://{}:{}/ping", ip, get_slave_port(&ip)))
             .timeout(std::time::Duration::from_millis(500)).ssend().await {
             if r.status().is_success() { alive.push(ip); }
         }
@@ -619,6 +628,10 @@ async fn start_http(st: Arc<AppState>) {
             if let Some(ip) = b["ip"].as_str() {
                 let mac = b["mac"].as_str().unwrap_or("").to_string();
                 let host = b["hostname"].as_str().unwrap_or("").to_string();
+                // Slave o'z portini yuboradi — master shu portda ulanadi
+                if let Some(port) = b["port"].as_u64() {
+                    slave_ports().lock().unwrap().insert(ip.to_string(), port as u16);
+                }
                 pc_info().lock().unwrap().insert(ip.to_string(), (mac.clone(), host));
                 events::seen(ip, b["blocked"].as_bool());
                 pending::check(ip, b["ver"].as_str(), &sec);
@@ -738,7 +751,7 @@ fn http() -> &'static reqwest::Client {
 /// Bitta o'quvchi kompyuteriga imzolangan buyruq. true — yetib bordi.
 /// Klaviatura bloki holati (panel/botdagi 🔒 belgisi) ham shu yerda yangilanadi.
 async fn send_cmd(ip: &str, cmd: &SlaveCommand) -> bool {
-    let r = http().post(format!("http://{}:{}/command", ip, MASTER_PORT))
+    let r = http().post(format!("http://{}:{}/command", ip, get_slave_port(ip)))
         .json(cmd)
         .timeout(std::time::Duration::from_secs(5))
         .ssend().await;
@@ -782,7 +795,7 @@ async fn push_file(ips: Vec<String>, name: &str, bytes: warp::hyper::body::Bytes
             continue;
         }
         set.spawn(async move {
-            let ok = http().post(format!("http://{}:{}/file", ip, MASTER_PORT))
+            let ok = http().post(format!("http://{}:{}/file", ip, get_slave_port(&ip)))
                 .header("X-Name", &nh)
                 .timeout(std::time::Duration::from_secs(120))
                 .body(b)
@@ -815,7 +828,7 @@ async fn scan_programs(slaves: &SlaveList) -> (usize, usize) {
     let mut set = tokio::task::JoinSet::new();
     for ip in ips {
         set.spawn(async move {
-            match http().get(format!("http://{}:{}/programs", ip, MASTER_PORT))
+            match http().get(format!("http://{}:{}/programs", ip, get_slave_port(&ip)))
                 .timeout(std::time::Duration::from_secs(40)).ssend().await {
                 Ok(r) if r.status().is_success() => r.json::<Vec<String>>().await.ok(),
                 _ => None,
@@ -882,7 +895,7 @@ async fn push_slave_update(bytes: Vec<u8>, slaves: &SlaveList, config: &Config) 
     for ip in ips {
         let (cl, sec, h, b) = (cl.clone(), config.http_secret.clone(), hash.clone(), body.clone());
         set.spawn(async move {
-            let ok = cl.post(format!("http://{}:{}/update", ip, MASTER_PORT))
+            let ok = cl.post(format!("http://{}:{}/update", ip, get_slave_port(&ip)))
                 .header("X-Secret", &sec).header("X-Hash", &h)
                 .body(b).ssend().await
                 .map(|r| r.status().is_success()).unwrap_or(false);
@@ -913,7 +926,7 @@ async fn get_screen(ip: &str, config: &Config, w: u32, q: u8) -> Option<Vec<u8>>
         return tokio::task::spawn_blocking(move || capture_screen_jpeg(w, q)).await.ok().flatten();
     }
     let r = http()
-        .get(format!("http://{}:{}/screen?w={}&q={}", ip, MASTER_PORT, w, q))
+        .get(format!("http://{}:{}/screen?w={}&q={}", ip, get_slave_port(ip), w, q))
         .timeout(std::time::Duration::from_secs(8))
         .ssend().await.ok()?;
     if !r.status().is_success() { return None; }
@@ -2203,11 +2216,11 @@ async fn main() {
         let st_http = state.clone();
         tokio::spawn(async move { start_http(st_http).await });
 
-        // Discovery: har 30s da broadcast
+        // Discovery: har 10s da broadcast + multicast
         tokio::spawn(async move {
             loop {
                 let _ = broadcast_master_ip();
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             }
         });
         let _ = broadcast_master_ip();
