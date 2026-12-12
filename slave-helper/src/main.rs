@@ -104,7 +104,16 @@ async fn main() {
             Ok::<_, warp::Rejection>(warp::reply::json(&name))
         });
 
+    // To'liq tozalashning foydalanuvchi qismi (bufer, fon rasm, sozlamalar, ovoz)
+    let reset_user = warp::post()
+        .and(warp::path("reset_user"))
+        .and_then(|| async move {
+            tokio::task::spawn_blocking(reset_user_session_parts).await.ok();
+            Ok::<_, warp::Rejection>(warp::reply::with_status("ok", warp::http::StatusCode::OK))
+        });
+
     let routes = screen
+        .or(reset_user)
         .or(command)
         .or(identify)
         .or(file)

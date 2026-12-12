@@ -1139,19 +1139,12 @@ pub fn perform_full_reset() {
     remove_exam_browser_policies();
     remove_strict_sites();
 
-    // 5. Clipboard tozalash
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", "Set-Clipboard -Value ''"])
-        .creation_flags(CREATE_NO_WINDOW).output();
-
-    // 6. Fon rasm — Windows standart ko'k
-    reset_wallpaper_default();
+    // 5-6-8. Bufer, fon rasm, Windows sozlamalari, ovoz — bular foydalanuvchi
+    // sessiyasiga tegishli. Slave SYSTEM (0-sessiya) bo'lsa Helper'ga topshiriladi.
+    run_user_session_reset();
 
     // 7. Ish stoli shortcutlar
     reset_desktop_shortcuts();
-
-    // 8. Windows sozlamalar — standart
-    reset_windows_settings();
 
     write_log("=== TO'LIQ TOZALASH YAKUNLANDI ===");
 
@@ -1160,6 +1153,46 @@ pub fn perform_full_reset() {
     if flag.exists() {
         let _ = fs::remove_file(&flag);
         write_log("FULL RESET: bir martalik rejim tugadi (flag o'chirildi)");
+    }
+}
+
+/// Foydalanuvchi sessiyasida bajariladigan tozalash: bufer, fon rasm, sozlamalar, ovoz.
+/// SYSTEM sessiyasida (HKCU, bufer, ovoz boshqa) bu ishlamaydi — shuning uchun Helper chaqiradi.
+pub fn reset_user_session_parts() {
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Set-Clipboard -Value ''"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    reset_wallpaper_default();
+    reset_windows_settings();
+}
+
+/// Helper'ga (127.0.0.1:HELPER_PORT) oddiy HTTP so'rov — qo'shimcha kutubxonasiz.
+fn ask_helper_reset() -> bool {
+    use std::io::{Read, Write};
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], HELPER_PORT));
+    let mut s = match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(60)));
+    let req = "POST /reset_user HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    if s.write_all(req.as_bytes()).is_err() { return false; }
+    let mut buf = String::new();
+    let _ = s.read_to_string(&mut buf);
+    buf.starts_with("HTTP/1.1 200")
+}
+
+fn run_user_session_reset() {
+    let in_session0 = sysinfo::get_current_pid().ok()
+        .and_then(|p| session_of(usize::from(p) as u32)) == Some(0);
+    if in_session0 {
+        if ask_helper_reset() {
+            write_log("RESET: foydalanuvchi qismi Helper orqali bajarildi");
+        } else {
+            write_log("RESET: Helper javob bermadi — bufer, fon rasm, sozlamalar, ovoz tiklanmadi");
+        }
+    } else {
+        reset_user_session_parts();
     }
 }
 
