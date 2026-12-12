@@ -2265,6 +2265,21 @@ pub fn uninstall_self() -> Result<String, String> {
         .args(["/delete", "/tn", task_name, "/f"])
         .creation_flags(CREATE_NO_WINDOW).output();
 
+    // 1b. Helper (faqat Slave'da): vazifa, jarayon va Defender istisnosi
+    if !is_master {
+        let _ = std::process::Command::new("schtasks")
+            .args(["/delete", "/tn", "ClassroomHelper", "/f"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "SlaveHelper.exe"])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command",
+                &format!("Remove-MpPreference -ExclusionPath '{}' -ErrorAction SilentlyContinue",
+                    install_dir().join("SlaveHelper.exe").display())])
+            .creation_flags(CREATE_NO_WINDOW).output();
+    }
+
     // 2. Defender exclusion olib tashlash
     let _ = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command",
@@ -2293,6 +2308,8 @@ pub fn uninstall_self() -> Result<String, String> {
         "@echo off\r\n\
         timeout /t 5 >nul\r\n\
         taskkill /F /IM \"{}\" >nul 2>&1\r\n\
+        taskkill /F /IM SlaveHelper.exe >nul 2>&1\r\n\
+        schtasks /delete /tn ClassroomHelper /f >nul 2>&1\r\n\
         timeout /t 2 >nul\r\n\
         rmdir /S /Q \"{}\" >nul 2>&1\r\n\
         schtasks /delete /tn \"{}\" /f >nul 2>&1\r\n\

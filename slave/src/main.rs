@@ -100,6 +100,24 @@ async fn exam_monitor_via_helper(enabled: Arc<Mutex<bool>>) {
     }
 }
 
+/// Helper'ni Slave.exe ichidagi nusxaga moslab turadi: Slave yangilangach yoki Helper
+/// o'chirib yuborilgan bo'lsa, u qayta yoziladi va vazifa qayta yaratiladi.
+fn ensure_helper_current() {
+    let target = install_dir().join("SlaveHelper.exe");
+    if fs::read(&target).map(|b| b.as_slice() == HELPER_EXE).unwrap_or(false) { return; }
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", "SlaveHelper.exe"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    match fs::write(&target, HELPER_EXE) {
+        Ok(_) => {
+            write_log("Helper yangilandi yoki tiklandi");
+            install_helper_task("ClassroomHelper", &target);
+        }
+        Err(e) => write_log(&format!("XATO: Helper yangilanmadi: {}", e)),
+    }
+}
+
 fn current_master() -> &'static Mutex<String> {
     CURRENT_MASTER.get_or_init(|| Mutex::new(String::new()))
 }
@@ -377,6 +395,7 @@ async fn main() {
         if resolve_instances("Slave.exe") {
             return; // allaqachon ishlayapti (qo'riqchi har daqiqada tekshiradi)
         }
+        ensure_helper_current();
         unfreeze_on_start();
         restore_input_block();
         // Oddiy (admin bo'lmagan) hisobda: hosts, registry, firewall, blok ishlamaydi
