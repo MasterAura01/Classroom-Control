@@ -1,5 +1,5 @@
 ﻿[workspace]
-members = ["shared", "master", "slave"]
+members = ["shared", "master", "slave", "slave-helper"]
 resolver = "2"
 
 [profile.release]

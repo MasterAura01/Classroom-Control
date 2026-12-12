@@ -1,0 +1,17 @@
+[package]
+name = "slave-helper"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "SlaveHelper"
+path = "src/main.rs"
+
+[dependencies]
+shared = { path = "../shared" }
+tokio = { version = "1", features = ["full"] }
+warp = "0.3"
+serde_json = "1"
+
+[build-dependencies]
+winresource = "0.1"

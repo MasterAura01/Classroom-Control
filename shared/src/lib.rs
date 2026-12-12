@@ -35,6 +35,7 @@ use windows::core::PCWSTR;
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub const MASTER_PORT: u16 = 8080;
 pub const SLAVE_PORT: u16 = 8082;
+pub const HELPER_PORT: u16 = 8083; // SlaveHelper — faqat localhost (GUI operatsiyalar)
 
 // =============================================
 // MASTER IP DISCOVERY (UDP broadcast + multicast)
@@ -410,6 +411,69 @@ pub fn install_task(task_name: &str, target: &std::path::Path) {
         .creation_flags(CREATE_NO_WINDOW).output();
 }
 
+/// Slave Service uchun — SYSTEM sifatida, kompyuter yonganda (AtStartup)
+/// Win+L qilsangiz ham, hisob almashtirsangiz ham, doimo ishlaydi.
+pub fn install_task_system(task_name: &str, target: &std::path::Path) {
+    let script = format!(
+        "$a = New-ScheduledTaskAction -Execute '{exe}'; \
+         $t = New-ScheduledTaskTrigger -AtStartup; \
+         $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; \
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
+              -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 \
+              -RestartInterval (New-TimeSpan -Minutes 1); \
+         Register-ScheduledTask -TaskName '{name}' -Action $a -Trigger $t -Principal $p -Settings $s \
+              -Force -ErrorAction Stop | Out-Null",
+        exe = target.display(), name = task_name);
+    match std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW).output()
+    {
+        Ok(o) if o.status.success() =>
+            write_log(&format!("SYSTEM vazifa yaratildi: {}", task_name)),
+        Ok(o) => write_log(&format!("XATO: SYSTEM vazifa yaratilmadi ({}): {}", task_name,
+            String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => write_log(&format!("XATO: powershell: {}", e)),
+    }
+    let _ = std::process::Command::new("schtasks").args(["/end", "/tn", task_name])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    let _ = std::process::Command::new("schtasks").args(["/run", "/tn", task_name])
+        .creation_flags(CREATE_NO_WINDOW).output();
+}
+
+/// Helper uchun — foydalanuvchi sessiyasida, hisobga kirganda va qaytganda.
+/// Screenshot, mute, block_input kabi GUI operatsiyalar uchun.
+pub fn install_helper_task(task_name: &str, target: &std::path::Path) {
+    let script = format!(
+        "$a = New-ScheduledTaskAction -Execute '{exe}'; \
+         $t1 = New-ScheduledTaskTrigger -AtLogOn; \
+         try {{ $t1.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition }} catch {{ }}; \
+         try {{ \
+           $c = Get-CimClass -Namespace ROOT\\Microsoft\\Windows\\TaskScheduler -ClassName MSFT_TaskSessionStateChangeTrigger; \
+           $t2 = New-CimInstance -CimClass $c -ClientOnly -Property @{{ StateChange = 1; Enabled = $true }}; \
+           $tr = @($t1, $t2) \
+         }} catch {{ $tr = @($t1) }}; \
+         $p = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest; \
+         $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
+              -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances Parallel; \
+         Register-ScheduledTask -TaskName '{name}' -Action $a -Trigger $tr -Principal $p -Settings $s \
+              -Force -ErrorAction Stop | Out-Null",
+        exe = target.display(), name = task_name);
+    match std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW).output()
+    {
+        Ok(o) if o.status.success() =>
+            write_log(&format!("Helper vazifa yaratildi: {}", task_name)),
+        Ok(o) => write_log(&format!("XATO: Helper vazifa yaratilmadi ({}): {}", task_name,
+            String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => write_log(&format!("XATO: powershell: {}", e)),
+    }
+    let _ = std::process::Command::new("schtasks").args(["/end", "/tn", task_name])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    let _ = std::process::Command::new("schtasks").args(["/run", "/tn", task_name])
+        .creation_flags(CREATE_NO_WINDOW).output();
+}
+
 /// O'rnatish: eski ishlab turgan nusxani to'xtatib, faylni ustiga yozish.
 /// Muvaffaqiyatsiz bo'lsa log + ekranga xabar.
 pub fn install_copy(exe: &std::path::Path, target: &std::path::Path, exe_name: &str) -> bool {
@@ -548,7 +612,7 @@ fn now_secs() -> u64 {
         .map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn save_block_flag(on: bool) {
+pub fn save_block_flag(on: bool) {
     if on {
         let _ = fs::create_dir_all(install_dir());
         let _ = fs::write(block_flag_path(), now_secs().to_string());

@@ -12,6 +12,42 @@ use sha2::{Sha256, Digest};
 /// Hozirgi master manzili (xona javobini yuborish uchun)
 static CURRENT_MASTER: std::sync::OnceLock<Mutex<String>> = std::sync::OnceLock::new();
 
+// =============================================
+// HELPER BILAN ALOQA (localhost:HELPER_PORT)
+// =============================================
+/// GUI operatsiyani Helper'ga yuborish (screenshot, mute, block_input va h.k.)
+/// Slave SYSTEM sifatida ishlaydi, GUI operatsiyalar faqat Helper orqali
+async fn helper_get(path: &str) -> Result<Vec<u8>, String> {
+    reqwest::get(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
+        .await.map_err(|e| format!("Helper: {}", e))?
+        .bytes().await.map(|b| b.to_vec())
+        .map_err(|e| format!("Helper: {}", e))
+}
+
+async fn helper_post(path: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
+        .body(body)
+        .send().await.map_err(|e| format!("Helper: {}", e))?
+        .bytes().await.map(|b| b.to_vec())
+        .map_err(|e| format!("Helper: {}", e))
+}
+
+async fn helper_post_with_header(path: &str, header: &str, hval: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
+        .header(header, hval)
+        .body(body)
+        .send().await.map_err(|e| format!("Helper: {}", e))?
+        .bytes().await.map(|b| b.to_vec())
+        .map_err(|e| format!("Helper: {}", e))
+}
+
+/// GUI komandalarni Helper'ga yuborish, tizim komandalarni o'zi bajarish
+const GUI_ACTIONS: &[&str] = &[
+    "block_input_on", "block_input_off", "mute", "unmute", "volume", "message",
+];
+
 fn current_master() -> &'static Mutex<String> {
     CURRENT_MASTER.get_or_init(|| Mutex::new(String::new()))
 }
@@ -369,17 +405,34 @@ async fn main() {
                     Ok(c) => c,
                     Err(_) => return Err(warp::reject::custom(Unauthorized)),
                 };
-                // "Bu kompyuter qaysi xonada?" — ekranda so'raymiz, javobni master'ga
+                // "Bu kompyuter qaysi xonada?" — Helper'ga yuboramiz
                 if c.action == "identify" {
                     let label = c.program.clone().unwrap_or_default();
                     let sec2 = sec.clone();
                     tokio::spawn(async move {
-                        let room = tokio::task::spawn_blocking(move || ask_room(&label))
-                            .await.unwrap_or(0);
-                        if room > 0 { report_room(room, &sec2).await; }
+                        let body = serde_json::json!({ "label": label }).to_string().into_bytes();
+                        if let Ok(resp) = helper_post("identify", body).await {
+                            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp) {
+                                let room = v["room"].as_u64().unwrap_or(0) as u8;
+                                if room > 0 { report_room(room, &sec2).await; }
+                            }
+                        }
                     });
                     return Ok(warp::reply::json(&"ok"));
                 }
+
+                // GUI komandalar → Helper'ga yuborish
+                if GUI_ACTIONS.contains(&c.action.as_str()) {
+                    let body = serde_json::to_vec(&c).unwrap_or_default();
+                    tokio::spawn(async move {
+                        if let Err(e) = helper_post("command", body).await {
+                            write_log(&format!("GUI komanda Helper'ga yetmadi: {}", e));
+                        }
+                    });
+                    return Ok(warp::reply::json(&"ok"));
+                }
+
+                // Tizim komandalari → o'zi bajaradi (SYSTEM sifatida)
                 let (w2, e2, x2, c2) = (w.clone(), e.clone(), x.clone(), c.clone());
                 let _ = tokio::task::spawn_blocking(move || apply_command(&c2, &w2, &e2, &x2));
                 Ok::<_, warp::Rejection>(warp::reply::json(&"ok"))
@@ -411,15 +464,15 @@ async fn main() {
                 Ok::<_, warp::Rejection>(warp::reply::json(&list))
             });
 
+        // Fayl saqlash — Helper'ga yuboradi (foydalanuvchining ish stolini bilish uchun)
         let file_route = warp::post()
             .and(warp::path("file"))
             .and(warp::header::optional::<String>("X-Name"))
             .and(signed())
             .and_then(|name: Option<String>, b: warp::hyper::body::Bytes| async move {
-                let name = name.and_then(|h| hex_to_name(&h)).unwrap_or_else(|| "fayl".into());
+                let hex_name = name.unwrap_or_default();
                 let data = b.to_vec();
-                let res = tokio::task::spawn_blocking(move || save_to_desktop(&name, &data))
-                    .await.unwrap_or_else(|e| Err(format!("{}", e)));
+                let res = helper_post_with_header("file", "X-Name", &hex_name, data).await;
                 Ok::<_, warp::Rejection>(match res {
                     Ok(_) => warp::reply::with_status("ok", warp::http::StatusCode::OK),
                     Err(_) => warp::reply::with_status("error", warp::http::StatusCode::INTERNAL_SERVER_ERROR),
@@ -427,7 +480,7 @@ async fn main() {
             });
 
 write_log(&format!("HTTP server on {}", SLAVE_PORT));
-        // Ekran rasmi (JPEG): /screen?w=<eni>&q=<sifat> — faqat master so'raganda olinadi
+        // Ekran rasmi — Helper'dan oladi (SYSTEM sessiyasida ekran yo'q)
         let screen = warp::get()
             .and(warp::path("screen"))
             .and(warp::query::<HashMap<String, String>>())
@@ -435,14 +488,14 @@ write_log(&format!("HTTP server on {}", SLAVE_PORT));
             .and_then(|q: HashMap<String, String>, _b: warp::hyper::body::Bytes| async move {
                 let w = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(800);
                 let ql = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(60);
-                let jpg = tokio::task::spawn_blocking(move || capture_screen_jpeg(w, ql))
-                    .await.ok().flatten();
+                let path = format!("screen?w={}&q={}", w, ql);
+                let jpg = helper_get(&path).await.ok();
                 let resp = match jpg {
-                    Some(j) => warp::http::Response::builder()
+                    Some(j) if !j.is_empty() => warp::http::Response::builder()
                         .header("Content-Type", "image/jpeg")
                         .header("Cache-Control", "no-store")
                         .body(j),
-                    None => warp::http::Response::builder().status(503).body(Vec::new()),
+                    _ => warp::http::Response::builder().status(503).body(Vec::new()),
                 };
                 Ok::<_, warp::Rejection>(resp.unwrap_or_default())
             });
@@ -468,7 +521,22 @@ write_log(&format!("HTTP server on {}", SLAVE_PORT));
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
         .creation_flags(CREATE_NO_WINDOW).output();
 
-    install_task("ClassroomSlave", &target);
+    // Slave — SYSTEM sifatida (kompyuter yonganda, hisob almashsa ham ishlaydi)
+    install_task_system("ClassroomSlave", &target);
+
+    // Helper — foydalanuvchi sessiyasida (screenshot, mute, block_input uchun)
+    let helper_src = exe.parent().unwrap_or(std::path::Path::new(".")).join("SlaveHelper.exe");
+    let helper_target = install_dir().join("SlaveHelper.exe");
+    if helper_src.exists() {
+        install_copy(&helper_src, &helper_target, "SlaveHelper.exe");
+        let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
+            &format!("Add-MpPreference -ExclusionPath '{}'", helper_target.display())])
+            .creation_flags(CREATE_NO_WINDOW).output();
+        install_helper_task("ClassroomHelper", &helper_target);
+        write_log("Helper o'rnatildi");
+    } else {
+        write_log(&format!("OGOHLANTIRISH: SlaveHelper.exe topilmadi ({}). Helper o'rnatilmadi — screenshot va GUI ishlamaydi.", helper_src.display()));
+    }
 
     std::process::exit(0);
 }
