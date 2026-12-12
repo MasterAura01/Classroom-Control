@@ -26,6 +26,7 @@ async fn helper_get(path: &str) -> Result<Vec<u8>, String> {
         .get(format!("http://127.0.0.1:{}/{}", HELPER_PORT, path))
         .header("X-Local", helper_token())
         .send().await.map_err(|e| format!("Helper: {}", e))?
+        .error_for_status().map_err(|e| format!("Helper: {}", e))?
         .bytes().await.map(|b| b.to_vec())
         .map_err(|e| format!("Helper: {}", e))
 }
@@ -36,6 +37,7 @@ async fn helper_post(path: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
         .header("X-Local", helper_token())
         .body(body)
         .send().await.map_err(|e| format!("Helper: {}", e))?
+        .error_for_status().map_err(|e| format!("Helper: {}", e))?
         .bytes().await.map(|b| b.to_vec())
         .map_err(|e| format!("Helper: {}", e))
 }
@@ -47,6 +49,7 @@ async fn helper_post_with_header(path: &str, header: &str, hval: &str, body: Vec
         .header(header, hval)
         .body(body)
         .send().await.map_err(|e| format!("Helper: {}", e))?
+        .error_for_status().map_err(|e| format!("Helper: {}", e))?
         .bytes().await.map(|b| b.to_vec())
         .map_err(|e| format!("Helper: {}", e))
 }
@@ -489,24 +492,29 @@ async fn main() {
                             }
                         }
                     });
-                    return Ok(warp::reply::json(&"ok"));
+                    return Ok(warp::reply::with_status(warp::reply::json(&"ok"), warp::http::StatusCode::OK));
                 }
 
-                // GUI komandalar → Helper'ga yuborish
+                // GUI komandalar → Helper'ga yuborish. Natija HAQIQIY bo'lsin: Helper javob
+                // bermasa master "yetib bormadi" deb ko'rsatadi (master 5 soniya kutadi).
                 if GUI_ACTIONS.contains(&c.action.as_str()) {
                     let body = serde_json::to_vec(&c).unwrap_or_default();
-                    tokio::spawn(async move {
-                        if let Err(e) = helper_post("command", body).await {
-                            write_log(&format!("GUI komanda Helper'ga yetmadi: {}", e));
+                    let res = tokio::time::timeout(Duration::from_secs(4), helper_post("command", body)).await;
+                    return Ok(match res {
+                        Ok(Ok(_)) => warp::reply::with_status(warp::reply::json(&"ok"), warp::http::StatusCode::OK),
+                        other => {
+                            let why = match other { Ok(Err(e)) => e, _ => "vaqt tugadi".to_string() };
+                            write_log(&format!("GUI komanda Helper'ga yetmadi ({}): {}", c.action, why));
+                            warp::reply::with_status(warp::reply::json(&"helper yo'q"),
+                                warp::http::StatusCode::SERVICE_UNAVAILABLE)
                         }
                     });
-                    return Ok(warp::reply::json(&"ok"));
                 }
 
                 // Tizim komandalari → o'zi bajaradi (SYSTEM sifatida)
                 let (w2, e2, x2, c2) = (w.clone(), e.clone(), x.clone(), c.clone());
                 let _ = tokio::task::spawn_blocking(move || apply_command(&c2, &w2, &e2, &x2));
-                Ok::<_, warp::Rejection>(warp::reply::json(&"ok"))
+                Ok::<_, warp::Rejection>(warp::reply::with_status(warp::reply::json(&"ok"), warp::http::StatusCode::OK))
             });
 
         let update = warp::post()

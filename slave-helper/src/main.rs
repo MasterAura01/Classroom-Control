@@ -158,8 +158,9 @@ fn handle_gui_command(c: &SlaveCommand) {
             if let Some(v) = c.value { let _ = set_volume(v as u8); }
         },
         "message" => {
-            if let Some(ref msg) = c.program {
-                show_teacher_message(msg);
+            if let Some(msg) = c.program.clone() {
+                // Oyna o'quvchi "OK" bosguncha yopilmaydi — javobni kutdirmaymiz
+                std::thread::spawn(move || show_teacher_message(&msg));
             }
         },
         other => write_log(&format!("Helper: noma'lum GUI komanda: {}", other)),
