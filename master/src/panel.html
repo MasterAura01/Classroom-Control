@@ -376,7 +376,7 @@
         <div class="row"><span class="lbl">Hozirgi kod</span><input type="password" id="cOld" style="flex:1" autocomplete="off"></div>
         <div class="row"><span class="lbl">Yangi kod</span><input type="password" id="cNew" style="flex:1" autocomplete="new-password"></div>
         <div class="row"><span class="lbl">Yangi kod (takror)</span><input type="password" id="cNew2" style="flex:1" autocomplete="new-password"></div>
-        <div class="row"><button class="pri" onclick="changeCode()">💾 Kodni o'zgartirish</button><button onclick="lockPanel()">🔒 Panelni qulflash</button></div>
+        <div class="row"><button class="pri" onclick="changeCode()">💾 Kodni o'zgartirish</button></div>
         <p class="muted" style="margin:4px 0 0;font-size:12px">Kod esdan chiqsa — botga <b>/kod</b> yuboring: kod o'chadi va panel ochilganda yangisini o'rnatasiz.</p>
       </div>
     </div>
@@ -399,13 +399,12 @@
       <button onclick="one('cancel')">🛑</button>
       <button class="danger" onclick="one('full_reset_now','Hozir tozalansinmi? Ish stolidagi fayllar o\'chadi!')">🧹 Tozalash</button></div>
     <div class="grp">🚫 EXE blok</div>
-    <div class="row"><button onclick="one('exe_block_on')">🚫 Bloklash</button><button onclick="one('exe_block_off')">✅ Ochish</button></div>
+    <div class="row"><button onclick="one('exe_block_on')">🚫 EXE yopish</button><button onclick="one('exe_block_off')">✅ EXE ochish</button></div>
     <div class="grp">🏫 Xona</div>
     <div class="row"><button id="r1btn" onclick="setRoom(1)">1-xona</button><button id="r2btn" onclick="setRoom(2)">2-xona</button></div>
     <div class="grp">✏️ Nom</div>
     <div class="row"><input type="text" id="pcName" maxlength="20" placeholder="Masalan: Parta 3" style="flex:1"><button class="pri" onclick="rename()">Saqlash</button></div>
     <div id="slaveZone"><div class="grp">🗑 Dastur</div><div class="row"><button class="danger" onclick="uninstallOne()">🗑 Shu kompyuterdan Slave'ni o'chirish</button></div></div>
-    <div id="masterZone"><div class="grp">🗑 Dastur</div><div class="row"><button class="danger" onclick="uninstallMaster()">🗑 Master dasturini o'chirish</button></div></div>
     <div class="row" style="justify-content:flex-end;margin:14px 0 0"><button onclick="closePc()">Yopish</button></div>
   </div>
 </div>
@@ -801,7 +800,7 @@ function openPc(p) {
   $('pcSub').textContent = p.ip + (p.host ? ' · ' + p.host : '') + (p.online ? ' · onlayn' : " · o'chiq") + (p.master ? ' · SHU KOMPYUTER' : '');
   $('pcName').value = '';
   $('r1btn').classList.toggle('sel', p.room === 1); $('r2btn').classList.toggle('sel', p.room === 2);
-  $('masterZone').style.display = p.master ? '' : 'none'; $('slaveZone').style.display = p.master ? 'none' : '';
+  $('slaveZone').style.display = p.master ? 'none' : '';
   $('pcModal').classList.add('show');
 }
 function closePc() { $('pcModal').classList.remove('show'); }
