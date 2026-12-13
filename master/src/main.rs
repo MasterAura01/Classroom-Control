@@ -606,10 +606,21 @@ async fn start_http(st: Arc<AppState>) {
     let register = warp::post()
         .and(warp::path("register"))
         .and(warp::header::optional::<String>("X-Secret"))
+        .and(warp::body::content_length_limit(64 * 1024))
         .and(warp::body::json())
         .and(warp::any().map(move || (s1.clone(), sec_reg.clone(), mm1.clone(), en_r1.clone(), ex_r1.clone(), wl_r1.clone())))
         .and_then(|hdr: Option<String>, b: serde_json::Value, (s, sec, macs, _en_r, _ex_r, wl_r): (SlaveList, String, Arc<Mutex<HashMap<String, String>>>, Arc<Mutex<bool>>, Arc<Mutex<bool>>, Arc<Mutex<HashSet<String>>>)| async move {
             if hdr.as_deref() != Some(&sec) {
+                return Err(warp::reject::custom(Unauthorized));
+            }
+            // IP — haqiqiy mahalliy tarmoq manzili bo'lishi shart. Aks holda soxta yozuv
+            // Master'ni begona manzilga (internet, nomlar) imzolangan buyruq yuborishga majburlardi.
+            let ip_ok = b["ip"].as_str()
+                .and_then(|x| x.parse::<std::net::Ipv4Addr>().ok())
+                .map(|a| a.is_private() || a.is_loopback() || a.is_link_local())
+                .unwrap_or(false);
+            if b["ip"].is_string() && !ip_ok {
+                write_log(&format!("Register rad etildi: begona IP {:?}", b["ip"]));
                 return Err(warp::reject::custom(Unauthorized));
             }
             if let Some(ip) = b["ip"].as_str() {
@@ -638,7 +649,9 @@ async fn start_http(st: Arc<AppState>) {
                 }
                 {
                     let mut l = s.lock().unwrap();
-                    if !l.contains_key(ip) {
+                    if !l.contains_key(ip) && l.len() >= 1000 {
+                        write_log("Register rad etildi: kompyuterlar soni 1000 dan oshdi");
+                    } else if !l.contains_key(ip) {
                         l.insert(ip.to_string(), true);
                         write_log(&format!("Registered: {} (mac={})", ip, mac));
                     }
