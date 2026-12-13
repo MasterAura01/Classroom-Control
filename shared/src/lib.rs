@@ -291,7 +291,11 @@ pub fn load_state() -> PersistentState {
 pub fn save_state(s: &PersistentState) {
     let _ = fs::create_dir_all(install_dir());
     if let Ok(json) = serde_json::to_string_pretty(s) {
-        let _ = fs::write(state_path(), json);
+        // Avval vaqtinchalik faylga, keyin almashtirish: elektr o'chsa state.json buzilmaydi
+        let tmp = state_path().with_extension("json.tmp");
+        if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, state_path()).is_err() {
+            let _ = fs::write(state_path(), json);
+        }
     }
 }
 /// Xuddi shu joydan (install_dir) ishlayotgan BOSHQA nusxa bormi?
@@ -417,6 +421,7 @@ pub fn install_task_system(task_name: &str, target: &std::path::Path) {
     let script = format!(
         "$a = New-ScheduledTaskAction -Execute '{exe}'; \
          $t = New-ScheduledTaskTrigger -AtStartup; \
+         try {{ $t.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)).Repetition }} catch {{ }}; \
          $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest; \
          $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries \
               -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 \
@@ -1393,15 +1398,23 @@ const AI_PROCESSES: &[&str] = &[
     "ollama.exe","lmstudio.exe","chatbox.exe","jan.exe",
 ];
 
+/// hosts qatori bizniki (AI blok)mi? Faqat sayt nomi TO'LIQ mos kelsa ("myou.com" ga tegmaydi).
+fn hosts_line_is_ours(line: &str) -> bool {
+    if line.contains("Classroom Control") { return true; }
+    let body = line.split('#').next().unwrap_or("");
+    body.split_whitespace().skip(1).any(|h| {
+        let h = h.to_lowercase();
+        let h = h.strip_prefix("www.").unwrap_or(&h);
+        AI_SITES.iter().any(|s| h == *s)
+    })
+}
+
 pub fn block_ai_sites() {
     let hosts = "C:\\Windows\\System32\\drivers\\etc\\hosts";
     
     let existing = fs::read_to_string(hosts).unwrap_or_default();
     let clean: String = existing.lines()
-        .filter(|l| {
-            !l.contains("Classroom Control") &&
-            !AI_SITES.iter().any(|s| l.contains(s))
-        })
+        .filter(|l| !hosts_line_is_ours(l))
         .collect::<Vec<_>>().join("\n");
     
     let mut c = clean;
@@ -1422,10 +1435,7 @@ pub fn unblock_ai_sites() {
     let hosts = "C:\\Windows\\System32\\drivers\\etc\\hosts";
     let existing = fs::read_to_string(hosts).unwrap_or_default();
     let clean: String = existing.lines()
-        .filter(|l| {
-            !l.contains("Classroom Control") &&
-            !AI_SITES.iter().any(|s| l.contains(s))
-        })
+        .filter(|l| !hosts_line_is_ours(l))
         .collect::<Vec<_>>().join("\n");
     let _ = fs::write(hosts, clean);
     let _ = std::process::Command::new("ipconfig").arg("/flushdns")
@@ -1853,6 +1863,11 @@ fn is_panel_window(sys: &System, p: &sysinfo::Process) -> bool {
 }
 
 /// Jarayon qaysi Windows sessiyasida (0 — xizmatlar, 1+ — foydalanuvchi)
+/// Bu jarayon 0-sessiyada (xizmat, SYSTEM) ishlayaptimi? Ekran, klaviatura bloki va oyna u yerda yo'q.
+pub fn in_session_zero() -> bool {
+    session_of(std::process::id()) == Some(0)
+}
+
 fn session_of(pid: u32) -> Option<u32> {
     let mut s = 0u32;
     unsafe { ProcessIdToSessionId(pid, &mut s).ok()?; }

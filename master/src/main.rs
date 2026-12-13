@@ -909,7 +909,9 @@ async fn push_slave_update(bytes: Vec<u8>, slaves: &SlaveList, config: &Config) 
 // =============================================
 /// Kompyuter ekrani (JPEG). Master'ning o'zi — shu yerda olinadi, qolganlari — slave'dan.
 async fn get_screen(ip: &str, config: &Config, w: u32, q: u8) -> Option<Vec<u8>> {
-    if ip == config.self_ip {
+    // Master o'z ekranini faqat foydalanuvchi sessiyasida o'zi oladi; SYSTEM (0-sessiya) da
+    // ekran yo'q — u holda shu kompyuterdagi Slave'dan olinadi (boshqa kompyuterlar kabi).
+    if ip == config.self_ip && !shared::in_session_zero() {
         return tokio::task::spawn_blocking(move || capture_screen_jpeg(w, q)).await.ok().flatten();
     }
     let r = http()
@@ -2098,8 +2100,11 @@ async fn main() {
         if !shared::sign::master_init() {
             write_log("XATO: imzo kaliti yo'q — o'quvchi kompyuterlari buyruqlarni qabul qilmaydi");
         }
-        unfreeze_on_start();
-        restore_input_block();
+        // SYSTEM (0-sessiya) da klaviatura bloki ma'nosiz — uni shu kompyuterdagi Slave/Helper boshqaradi
+        if !shared::in_session_zero() {
+            unfreeze_on_start();
+            restore_input_block();
+        }
         // Oddiy (admin bo'lmagan) hisobda: hosts, registry, firewall, blok ishlamaydi
         if !is_admin() {
             write_log("OGOHLANTIRISH: Master admin huquqisiz ishlayapti — bu Windows hisobi Administratorlar guruhida emas. Nazorat, imtihon va blok to'liq ishlamaydi.");
@@ -2248,7 +2253,9 @@ async fn main() {
     let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
         .creation_flags(CREATE_NO_WINDOW).output();
-    install_task("ClassroomMaster", &target);
+    // SYSTEM sifatida, kompyuter yonganda: hisobdan chiqilsa yoki hisob almashsa ham bot va panel to'xtamaydi.
+    // (Eski "Users guruhi" vazifasi shu nom bilan almashtiriladi.)
+    install_task_system("ClassroomMaster", &target);
     panel::create_start_menu_shortcut(&target);
     std::process::exit(0);
 }
