@@ -844,8 +844,78 @@ pub fn save_auto_programs(list: &[String]) {
 
 pub fn refresh_program_list() -> Vec<String> {
     let found = scan_installed_programs();
-    if !found.is_empty() { save_auto_programs(&found); }
+    if !found.is_empty() { save_auto_programs(&rank_by_usage(found)); }
     load_program_list()
+}
+
+// =============================================
+// DASTURLAR QACHON ISHLATILGANI (ro'yxatni tartiblash va keraksizlarini yashirish)
+// =============================================
+// Slave har 30 soniyada qaysi dasturlar ochiqligini sanaydi (usage.json: dastur -> necha marta ko'rildi).
+// "Qidirish" natijasida: ko'p ishlatilgani tepada, deyarli ishlatilmagani yashiriladi.
+// Kerakli dasturni qo'lda qo'shish: programs.txt (har qatorda bittadan) — u doim ko'rinadi.
+const USAGE_TICK_SECS: u64 = 30;
+const USAGE_MIN_TOTAL: u64 = 600;   // ~5 soat kuzatilmaguncha hech narsa yashirilmaydi (ma'lumot kam)
+const USAGE_MIN_SEEN: u64 = 10;     // ~5 daqiqa ham ochilmagan dastur — yashiriladi
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct Usage {
+    total: u64,
+    apps: std::collections::HashMap<String, u64>,
+}
+
+fn usage_path() -> PathBuf { install_dir().join("usage.json") }
+
+fn load_usage() -> Usage {
+    fs::read_to_string(usage_path()).ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or_default()
+}
+
+fn save_usage(u: &Usage) {
+    let _ = fs::create_dir_all(install_dir());
+    if let Ok(json) = serde_json::to_string(u) {
+        let tmp = usage_path().with_extension("json.tmp");
+        if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, usage_path()).is_err() {
+            let _ = fs::write(usage_path(), json);
+        }
+    }
+}
+
+/// Ro'yxatni ishlatilishi bo'yicha tartiblaydi; yetarli kuzatuv bo'lsa — deyarli ishlatilmaganlarni tashlaydi.
+fn rank_by_usage(mut found: Vec<String>) -> Vec<String> {
+    let u = load_usage();
+    let seen = |n: &String| u.apps.get(n).copied().unwrap_or(0);
+    if u.total >= USAGE_MIN_TOTAL {
+        found.retain(|n| seen(n) >= USAGE_MIN_SEEN);
+    }
+    found.sort_by(|a, b| seen(b).cmp(&seen(a)).then_with(|| a.cmp(b)));
+    found
+}
+
+/// Slave ishga tushganda boshlanadi: har 30 soniyada ochiq dasturlarni sanaydi (barcha hisoblar, SYSTEM'dan ko'rinadi).
+pub async fn usage_loop() {
+    let mut u = load_usage();
+    let sys_list = system_processes();
+    let mut sys = System::new();
+    let mut n = 0u32;
+    loop {
+        sleep(Duration::from_secs(USAGE_TICK_SECS)).await;
+        sys.refresh_processes();
+        let mut names: HashSet<String> = HashSet::new();
+        for p in sys.processes().values() {
+            let nm = p.name().to_lowercase();
+            if nm.ends_with(".exe") && !sys_list.contains(&nm.as_str()) { names.insert(nm); }
+        }
+        u.total += 1;
+        for nm in names { *u.apps.entry(nm).or_insert(0) += 1; }
+        n += 1;
+        if n % 10 == 0 {
+            // juda kam ishlatilgan "shovqin"ni vaqti-vaqti bilan tozalaymiz (fayl o'smasin)
+            if u.apps.len() > 3000 { u.apps.retain(|_, v| *v >= 2); }
+            save_usage(&u);
+        }
+    }
 }
 
 // =============================================

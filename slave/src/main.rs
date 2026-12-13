@@ -426,6 +426,7 @@ async fn main() {
 
         let wl = Arc::new(Mutex::new(load_whitelist()));
         tokio::task::spawn_blocking(|| { let _ = refresh_program_list(); });
+        tokio::spawn(usage_loop());
         // Oxirgi nazorat holati (master hali ulanmagan bo'lsa ham ishlaydi)
         let en = Arc::new(Mutex::new(load_monitor_flag()));
         if *en.lock().unwrap() { write_log("Nazorat: oxirgi holat tiklandi (YOQIQ)"); }

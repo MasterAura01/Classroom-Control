@@ -808,9 +808,14 @@ async fn push_file(ips: Vec<String>, name: &str, bytes: warp::hyper::body::Bytes
 /// Qaytaradi: (javob berdi — master bilan, javob bermadi)
 async fn scan_programs(slaves: &SlaveList) -> (usize, usize) {
     let mip = rooms::master();
-    let mut all: std::collections::BTreeSet<String> =
-        tokio::task::spawn_blocking(refresh_program_list).await
-            .unwrap_or_default().into_iter().collect();
+    // Dastur -> ball: har bir kompyuterning ro'yxatida tepada turgani ko'p ball oladi (ko'p ishlatilgani)
+    let mut score: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let add = |score: &mut std::collections::HashMap<String, usize>, list: Vec<String>| {
+        let n = list.len();
+        for (i, p) in list.into_iter().enumerate() { *score.entry(p).or_insert(0) += n - i; }
+    };
+    let own = tokio::task::spawn_blocking(refresh_program_list).await.unwrap_or_default();
+    add(&mut score, own);
     let ips: Vec<String> = slaves.lock().unwrap().keys().filter(|ip| **ip != mip).cloned().collect();
     let mut set = tokio::task::JoinSet::new();
     for ip in ips {
@@ -825,11 +830,13 @@ async fn scan_programs(slaves: &SlaveList) -> (usize, usize) {
     let (mut ok, mut fail) = (1usize, 0usize);
     while let Some(res) = set.join_next().await {
         match res {
-            Ok(Some(list)) => { ok += 1; all.extend(list); }
+            Ok(Some(list)) => { ok += 1; add(&mut score, list); }
             _ => fail += 1,
         }
     }
-    save_auto_programs(&all.into_iter().collect::<Vec<_>>());
+    let mut all: Vec<(String, usize)> = score.into_iter().collect();
+    all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    save_auto_programs(&all.into_iter().map(|(p, _)| p).collect::<Vec<_>>());
     (ok, fail)
 }
 
