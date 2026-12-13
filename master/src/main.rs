@@ -1018,6 +1018,20 @@ fn apply_on_master(cmd: &SlaveCommand, st: &AppState) {
         _ => {}
     }
 
+    // Master SYSTEM (0-sessiya) da ishlasa: oyna, ovoz va klaviatura bloki ekran oldida emas.
+    // Bunday buyruqlar shu kompyuterdagi Slave'ga (Helper orqali) yuboriladi; Slave yo'q bo'lsa — bajarilmaydi.
+    let gui = matches!(action, "block_input_on" | "block_input_off" | "mute" | "unmute" | "volume" | "message");
+    if gui && in_session_zero() {
+        let ip = st.config.self_ip.clone();
+        let c = cmd.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => { h.spawn(async move { let _ = send_cmd(&ip, &c).await; }); }
+            Err(_) => write_log("SELF-APPLY: runtime yo'q, GUI buyruq o'tkazib yuborildi"),
+        }
+        write_log(&format!("SELF-APPLY: {} -> shu kompyuterdagi Slave'ga", action));
+        return;
+    }
+
     apply_command(cmd, wl, en, exam);
     write_log(&format!("SELF-APPLY: {}", action));
 }

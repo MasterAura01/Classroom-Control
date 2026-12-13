@@ -157,6 +157,40 @@ async fn get_master_ip() -> String {
     DEFAULT_MASTER_IP.to_string()
 }
 
+/// Master shuncha vaqt javob bermasa (yoki imzolangan javob bermasa) — o'quvchilar bloklarda qolib ketmasin
+const MASTER_LOST_RELEASE: Duration = Duration::from_secs(15 * 60);
+
+/// Master yo'qolganda: imtihon, nazorat, "faqat ruxsat saytlar" va klaviatura blokini bekor qiladi.
+/// Master qaytib kelsa — holat o'zi qayta qo'llanadi (SYNC).
+async fn release_locks(wl: &Arc<Mutex<HashSet<String>>>, en: &Arc<Mutex<bool>>, exam: &Arc<Mutex<bool>>) {
+    let mut did: Vec<&str> = Vec::new();
+    if *exam.lock().unwrap() {
+        let cx = SlaveCommand { action: "exam_off".into(), program: None, value: None };
+        let (w2, e2, x2) = (wl.clone(), en.clone(), exam.clone());
+        let _ = tokio::task::spawn_blocking(move || apply_command(&cx, &w2, &e2, &x2)).await;
+        did.push("imtihon");
+    }
+    {
+        let mut e = en.lock().unwrap();
+        if *e { *e = false; save_monitor_flag(false); did.push("nazorat"); }
+    }
+    set_soft_block(None);
+    if strict_sites_applied().is_some() {
+        let _ = tokio::task::spawn_blocking(remove_strict_sites).await;
+        did.push("faqat ruxsat saytlar");
+    }
+    if input_block_active() {
+        let body = serde_json::to_vec(&SlaveCommand { action: "block_input_off".into(), program: None, value: None })
+            .unwrap_or_default();
+        let _ = helper_post("command", body).await;
+        let _ = tokio::task::spawn_blocking(|| { let _ = unblock_input(); save_block_flag(false); }).await;
+        did.push("klaviatura bloki");
+    }
+    if !did.is_empty() {
+        write_log(&format!("MASTER YO'Q (15 daqiqa): bekor qilindi — {}", did.join(", ")));
+    }
+}
+
 async fn register_loop(
     my_ip: String, mac: String, hostname: String, mut master_ip: String, secret: String,
     wl: Arc<Mutex<HashSet<String>>>, en: Arc<Mutex<bool>>, exam: Arc<Mutex<bool>>,
@@ -165,6 +199,8 @@ async fn register_loop(
         .timeout(Duration::from_secs(3)).build().unwrap();
     let mut attempt = 0u32;
     let mut last_success = std::time::Instant::now();
+    let mut last_trusted = std::time::Instant::now();
+    let mut released = false;
     let mut fails = 0u32;
 
     loop {
@@ -200,6 +236,8 @@ async fn register_loop(
                     write_log(&format!("IMZO: {} javobi imzosiz yoki noto'g'ri — holat qabul qilinmadi", master_ip));
                 }
                 if let Some(v) = serde_json::from_slice::<serde_json::Value>(&raw).ok().filter(|_| trusted) {
+                    last_trusted = std::time::Instant::now();
+                    released = false;
                     let want_exam = v["exam"].as_bool().unwrap_or(false);
                     let want_mon = v["monitor"].as_bool().unwrap_or(false);
 
@@ -307,6 +345,11 @@ async fn register_loop(
                     }
                 }
             }
+        }
+
+        if !released && last_trusted.elapsed() > MASTER_LOST_RELEASE {
+            released = true;
+            release_locks(&wl, &en, &exam).await;
         }
 
         sleep(Duration::from_secs(30)).await;
