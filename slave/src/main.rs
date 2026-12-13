@@ -121,6 +121,27 @@ fn ensure_helper_current() {
     }
 }
 
+/// Qo'riqchi: Helper (foydalanuvchi sessiyasidagi yordamchi) yo'q bo'lsa — vazifa orqali qayta ishga tushiradi.
+/// (Vazifaning 1 daqiqalik takrori faqat hisobga kirgandan boshlanadi; shuning uchun Slave o'zi kuzatadi.)
+async fn helper_watchdog() {
+    let mut fails = 0u32;
+    loop {
+        sleep(Duration::from_secs(30)).await;
+        let running = tokio::task::spawn_blocking(|| process_running("SlaveHelper.exe")).await.unwrap_or(true);
+        if running { fails = 0; continue; }
+        let ok = tokio::task::spawn_blocking(|| {
+            std::process::Command::new("schtasks").args(["/run", "/tn", "ClassroomHelper"])
+                .creation_flags(CREATE_NO_WINDOW).output()
+                .map(|o| o.status.success()).unwrap_or(false)
+        }).await.unwrap_or(false);
+        fails += 1;
+        // Hisobga hech kim kirmagan bo'lsa ham urinaveramiz, lekin logni to'ldirmaymiz
+        if fails == 1 || fails % 40 == 0 {
+            write_log(&format!("Helper yo'q edi — vazifa qayta ishga tushirildi (natija: {})", ok));
+        }
+    }
+}
+
 fn current_master() -> &'static Mutex<String> {
     CURRENT_MASTER.get_or_init(|| Mutex::new(String::new()))
 }
@@ -470,6 +491,7 @@ async fn main() {
         let wl = Arc::new(Mutex::new(load_whitelist()));
         tokio::task::spawn_blocking(|| { let _ = refresh_program_list(); });
         tokio::spawn(usage_loop());
+        tokio::spawn(helper_watchdog());
         // Oxirgi nazorat holati (master hali ulanmagan bo'lsa ham ishlaydi)
         let en = Arc::new(Mutex::new(load_monitor_flag()));
         if *en.lock().unwrap() { write_log("Nazorat: oxirgi holat tiklandi (YOQIQ)"); }

@@ -475,6 +475,10 @@ pub fn install_helper_task(task_name: &str, target: &std::path::Path) {
     }
     let _ = std::process::Command::new("schtasks").args(["/end", "/tn", task_name])
         .creation_flags(CREATE_NO_WINDOW).output();
+    // Eski nusxa to'liq yopilishini kutamiz — aks holda yangisi "allaqachon ishlayapti" deb darhol chiqib ketadi
+    let _ = std::process::Command::new("taskkill").args(["/F", "/IM", "SlaveHelper.exe"])
+        .creation_flags(CREATE_NO_WINDOW).output();
+    std::thread::sleep(std::time::Duration::from_millis(2000));
     let _ = std::process::Command::new("schtasks").args(["/run", "/tn", task_name])
         .creation_flags(CREATE_NO_WINDOW).output();
 }
@@ -1933,6 +1937,13 @@ fn is_panel_window(sys: &System, p: &sysinfo::Process) -> bool {
 }
 
 /// Jarayon qaysi Windows sessiyasida (0 — xizmatlar, 1+ — foydalanuvchi)
+/// Shu nomli jarayon (istalgan sessiyada) ishlayaptimi?
+pub fn process_running(name: &str) -> bool {
+    let mut sys = System::new();
+    sys.refresh_processes();
+    sys.processes().values().any(|p| p.name().eq_ignore_ascii_case(name))
+}
+
 /// Bu jarayon 0-sessiyada (xizmat, SYSTEM) ishlayaptimi? Ekran, klaviatura bloki va oyna u yerda yo'q.
 pub fn in_session_zero() -> bool {
     session_of(std::process::id()) == Some(0)
