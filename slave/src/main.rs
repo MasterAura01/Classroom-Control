@@ -660,7 +660,7 @@ write_log(&format!("HTTP server on {}", SLAVE_PORT));
 
     // Qo'lda qayta o'rnatish: master kalitini qaytadan oladi (master qayta o'rnatilgan bo'lsa)
     shared::sign::forget_pinned();
-    install_copy(&exe, &target, "Slave.exe");
+    let installed = install_copy(&exe, &target, "Slave.exe");
 
     let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
@@ -687,6 +687,7 @@ write_log(&format!("HTTP server on {}", SLAVE_PORT));
         }
         Err(e) => write_log(&format!("XATO: Helper yozilmadi: {}", e)),
     }
+    if installed { cleanup_installers(&exe, "Slave.exe"); }
 
     std::process::exit(0);
 }

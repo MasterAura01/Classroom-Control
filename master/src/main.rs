@@ -2449,7 +2449,7 @@ async fn main() {
             .creation_flags(CREATE_NO_WINDOW).spawn();
         std::process::exit(0);
     }
-    install_copy(&exe, &target, "Master.exe");
+    let installed = install_copy(&exe, &target, "Master.exe");
 
     let _ = std::process::Command::new("powershell").args(["-NoProfile","-Command",
         &format!("Add-MpPreference -ExclusionPath '{}'", target.display())])
@@ -2458,6 +2458,7 @@ async fn main() {
     // (Eski "Users guruhi" vazifasi shu nom bilan almashtiriladi.)
     install_task_system("ClassroomMaster", &target);
     panel::create_start_menu_shortcut(&target);
+    if installed { cleanup_installers(&exe, "Master.exe"); }
     std::process::exit(0);
 }
 

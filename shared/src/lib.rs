@@ -485,6 +485,65 @@ pub fn install_helper_task(task_name: &str, target: &std::path::Path) {
 
 /// O'rnatish: eski ishlab turgan nusxani to'xtatib, faylni ustiga yozish.
 /// Muvaffaqiyatsiz bo'lsa log + ekranga xabar.
+/// O'rnatilgandan keyin eski o'rnatuvchi nusxalarni o'chiradi:
+/// ishga tushirilgan fayl va C:\Users\*\Downloads, Desktop (va "Telegram Desktop") dagi
+/// shu nomli eski .exe lar. O'tkazib yuboriladi: o'rnatish papkasi, `target\` (dasturchi
+/// yig'ish papkasi) va flesh/olinadigan disk (boshqa kompyuterlarga o'rnatish uchun kerak).
+pub fn cleanup_installers(launched: &std::path::Path, exe_name: &str) {
+    let base = exe_name.trim_end_matches(".exe").to_lowercase(); // "master" | "slave"
+    let name_ok = |f: &str| {
+        let f = f.to_lowercase();
+        f.ends_with(".exe") && !f.contains("helper")
+            && (f == format!("{}.exe", base) || f.starts_with(&format!("{} (", base))
+                || f.starts_with(&format!("{}_", base)) || f.starts_with(&format!("{}-", base)))
+    };
+    let skip = |p: &std::path::Path| {
+        let s = p.to_string_lossy().to_lowercase();
+        if s.starts_with(&install_dir().to_string_lossy().to_lowercase()) { return true; }
+        if s.contains("\\target\\") { return true; }
+        // Olinadigan disk (fleshka) — tegmaymiz
+        if let Some(d) = s.get(..3).filter(|d| d.ends_with(":\\")) {
+            let w: Vec<u16> = d.encode_utf16().chain(std::iter::once(0)).collect();
+            let t = unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(w.as_ptr())) };
+            if t != 3 { return true; } // 3 = DRIVE_FIXED (oddiy qattiq disk)
+        } else { return true; } // tarmoq yo'li va h.k.
+        false
+    };
+    let mut found: Vec<PathBuf> = Vec::new();
+    if launched.file_name().and_then(|n| n.to_str()).map(|n| name_ok(n)).unwrap_or(false) {
+        found.push(launched.to_path_buf());
+    }
+    if let Ok(users) = fs::read_dir("C:\\Users") {
+        for u in users.flatten() {
+            for sub in ["Downloads", "Desktop", "Downloads\\Telegram Desktop", "OneDrive\\Desktop"] {
+                if let Ok(rd) = fs::read_dir(u.path().join(sub)) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        let big = e.metadata().map(|m| m.is_file() && m.len() > 500_000).unwrap_or(false);
+                        if big && p.file_name().and_then(|n| n.to_str()).map(|n| name_ok(n)).unwrap_or(false)
+                            && !found.iter().any(|x| x.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
+                            found.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for p in found {
+        if skip(&p) { continue; }
+        let same = p.to_string_lossy().eq_ignore_ascii_case(&launched.to_string_lossy());
+        if !same && fs::remove_file(&p).is_ok() {
+            write_log(&format!("Eski o'rnatuvchi o'chirildi: {}", p.display()));
+            continue;
+        }
+        // Ishlab turgan fayl o'zini o'chira olmaydi — jarayon tugagach o'chiriladi
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", &format!("ping -n 4 127.0.0.1 >nul & del /F /Q \"{}\"", p.display())])
+            .creation_flags(CREATE_NO_WINDOW).spawn();
+        write_log(&format!("Eski o'rnatuvchi o'chiriladi: {}", p.display()));
+    }
+}
+
 pub fn install_copy(exe: &std::path::Path, target: &std::path::Path, exe_name: &str) -> bool {
     let _ = fs::create_dir_all(install_dir());
     let my_pid = std::process::id();
