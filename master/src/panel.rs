@@ -502,11 +502,22 @@ async fn api_cmd(st: &AppState, body: serde_json::Value) -> serde_json::Value {
     if action.is_empty() {
         return serde_json::json!({"ok": false, "text": "Buyruq yo'q"});
     }
+    if action == "identify" && target == "all" {
+        let (ok_n, total) = identify_all(&st.slaves, &c.self_ip).await;
+        let mut text = format!("{}: {} / {} ta kompyuterda raqam chiqdi",
+            rooms::label(rooms::selected()), ok_n, total);
+        if ok_n < total { text.push_str(&format!(" — {} tasi javob bermadi", total - ok_n)); }
+        return serde_json::json!({"ok": ok_n == total, "text": text});
+    }
     let cmd = match action.as_str() {
         "strict_on" => rooms::strict_cmd(true),
         "strict_off" => rooms::strict_cmd(false),
         "mode_soft" => rooms::mode_cmd(true),
         "mode_strict" => rooms::mode_cmd(false),
+        "identify" if target != "all" => {
+            let name = { let map = st.slaves.lock().unwrap(); pc_label(&map, &c.self_ip, &target) };
+            identify_cmd(&name, &target)
+        }
         _ => SlaveCommand {
             action: action.clone(),
             program: body["program"].as_str().map(|s| s.to_string()),

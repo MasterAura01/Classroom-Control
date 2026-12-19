@@ -56,7 +56,7 @@ async fn helper_post_with_header(path: &str, header: &str, hval: &str, body: Vec
 
 /// GUI komandalarni Helper'ga yuborish, tizim komandalarni o'zi bajarish
 const GUI_ACTIONS: &[&str] = &[
-    "block_input_on", "block_input_off", "mute", "unmute", "volume", "message",
+    "block_input_on", "block_input_off", "mute", "unmute", "volume", "message", "identify",
 ];
 
 /// Imtihon nazorati. Slave SYSTEM sessiyasida ishlaydi va u yerda oyna yo'q,

@@ -157,6 +157,9 @@ fn handle_gui_command(c: &SlaveCommand) {
         "volume" => {
             if let Some(v) = c.value { let _ = set_volume(v as u8); }
         },
+        "identify" => {
+            if let Some(t) = c.program.clone() { show_big_label(&t, c.value.unwrap_or(15) as u32); }
+        },
         "message" => {
             if let Some(msg) = c.program.clone() {
                 // Oyna o'quvchi "OK" bosguncha yopilmaydi — javobni kutdirmaymiz

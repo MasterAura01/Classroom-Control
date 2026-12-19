@@ -174,25 +174,63 @@ fn send_file_keyboard(slaves: &HashMap<String, bool>, master_ip: &str) -> Inline
     rows.push(vec![InlineKeyboardButton::callback("❌ Bekor qilish", "sendf:cancel")]);
     InlineKeyboardMarkup::new(rows)
 }
+// Dasturlar menyusidagi nom bo'yicha qidiruv (bitta o'qituvchi — bitta umumiy holat)
+static APP_FILTER: OnceLock<Mutex<String>> = OnceLock::new();
+/// Qidiruv matnini kutayotgan xabar (chat, xabar, qachon boshlandi)
+static APP_SEARCH: OnceLock<Mutex<Option<(ChatId, MessageId, std::time::Instant)>>> = OnceLock::new();
+const APP_SEARCH_WAIT_SECS: u64 = 180;
+
+/// Uzun nomli dastur tugmasi uchun barqaror identifikator (ro'yxat o'zgarsa ham adashmaydi)
+fn prog_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.to_lowercase().bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+    h
+}
+
+fn app_filter() -> &'static Mutex<String> { APP_FILTER.get_or_init(|| Mutex::new(String::new())) }
+fn app_search() -> &'static Mutex<Option<(ChatId, MessageId, std::time::Instant)>> { APP_SEARCH.get_or_init(|| Mutex::new(None)) }
+
 fn apps_keyboard(all: &[String], allowed: &HashSet<String>) -> InlineKeyboardMarkup {
+    let filter = app_filter().lock().unwrap().to_lowercase();
     let mut rows: Vec<Vec<InlineKeyboardButton>> = Vec::new();
     let mut row: Vec<InlineKeyboardButton> = Vec::new();
-    for (i, p) in all.iter().enumerate().take(90) {
+    // Qidiruv: asl ro'yxatdagi tartib raqami saqlanadi (tugma ma'lumotidagi #raqam uchun)
+    let shown = all.iter().enumerate()
+        .filter(|(_, p)| filter.is_empty()
+            || p.to_lowercase().contains(&filter)
+            || nice_name(p).to_lowercase().contains(&filter))
+        .collect::<Vec<_>>();
+    let hidden = shown.len().saturating_sub(90);
+    for (_, p) in shown.into_iter().take(90) {
         let on = allowed.contains(p);
         let (mark, act) = if on { ("✅", "deny") } else { ("🚫", "allow") };
         // Telegram tugma ma'lumoti 64 baytdan oshmasligi kerak (aks holda butun menyu chiqmaydi):
         // uzun nomli dastur — ro'yxatdagi tartib raqami bilan
         let mut cb = format!("t:{}:{}", act, p);
-        if cb.len() > 64 { cb = format!("t:{}:#{}", act, i); }
+        if cb.len() > 64 { cb = format!("t:{}:#{:016x}", act, prog_hash(p)); }
         row.push(InlineKeyboardButton::callback(format!("{} {}", mark, nice_name(p)), cb));
         if row.len() == 2 { rows.push(row); row = Vec::new(); }
     }
     if !row.is_empty() { rows.push(row); }
-    rows.push(vec![
-        InlineKeyboardButton::callback("✅ Hammaga ruxsat", "bulk:allow"),
-        InlineKeyboardButton::callback("🚫 Hammasini blok", "bulk:deny"),
-    ]);
-    rows.push(vec![InlineKeyboardButton::callback("🔄 Dasturlarni qidirish", "apps:scan")]);
+    if hidden > 0 {
+        rows.push(vec![InlineKeyboardButton::callback(
+            format!("… yana {} ta bor — 🔎 qidiruvdan foydalaning", hidden), "ignore")]);
+    }
+    if filter.is_empty() {
+        rows.push(vec![
+            InlineKeyboardButton::callback("✅ Hammaga ruxsat", "bulk:allow"),
+            InlineKeyboardButton::callback("🚫 Hammasini blok", "bulk:deny"),
+        ]);
+        rows.push(vec![
+            InlineKeyboardButton::callback("🔎 Nom bo'yicha qidirish", "apps:find"),
+            InlineKeyboardButton::callback("🔄 Yangilash", "apps:scan"),
+        ]);
+    } else {
+        rows.push(vec![
+            InlineKeyboardButton::callback(format!("🔎 «{}» — yangi qidiruv", truncate(&filter, 12)), "apps:find"),
+            InlineKeyboardButton::callback("✖ Tozalash", "apps:clear"),
+        ]);
+    }
     rows.push(vec![InlineKeyboardButton::callback("⬅️ Orqaga", "menu:programs")]);
     InlineKeyboardMarkup::new(rows)
 }
@@ -269,6 +307,7 @@ fn computers_keyboard(
         InlineKeyboardButton::callback("🔓 Ochish", "all:block_input_off"),
         InlineKeyboardButton::callback("💬 Xabar", "msg:all"),
     ]);
+    rows.push(vec![InlineKeyboardButton::callback("🔢 Hamma raqami", "idn:all")]);
     rows.push(vec![
         InlineKeyboardButton::callback("📸 Ekranlar", "shots:all"),
         InlineKeyboardButton::callback("📤 Fayl", "menu:sendhelp"),
@@ -342,6 +381,14 @@ fn pc_label(_slaves: &HashMap<String, bool>, master_ip: &str, ip: &str) -> Strin
     let host = windows_name(ip);
     if !host.is_empty() { return truncate(&host, 15); }
     format!("PC-{}", ip.rsplit('.').next().unwrap_or(ip))
+}
+
+/// Ekranda katta ko'rsatiladigan yozuv: 1-qator — nom (emojisiz), 2-qator — IP
+fn identify_cmd(label: &str, ip: &str) -> SlaveCommand {
+    let clean: String = label.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')).collect();
+    let clean = clean.trim();
+    let big = if clean.is_empty() { ip.rsplit('.').next().unwrap_or(ip).to_string() } else { clean.to_string() };
+    SlaveCommand { action: "identify".into(), program: Some(format!("{}\n{}", big, ip)), value: Some(15) }
 }
 
 /// IP bo'yicha to'g'ri tartib: .2, .11, .100 (matn bo'yicha .100 < .11 bo'lib qolardi)
@@ -430,6 +477,7 @@ fn pc_actions_keyboard(ip: &str) -> InlineKeyboardMarkup {
             InlineKeyboardButton::callback("📸 Ekran", format!("shot:{}", ip)),
             InlineKeyboardButton::callback("💬 Xabar", format!("msg:{}", ip)),
         ],
+        vec![InlineKeyboardButton::callback("🔢 Raqamini ko'rsatish", format!("idn:{}", ip))],
         vec![InlineKeyboardButton::callback("✏️ Nom berish", format!("ren:{}", ip))],
         vec![
             InlineKeyboardButton::callback("🏫 1-xonaga", format!("setroom:{}:1", ip)),
@@ -855,6 +903,24 @@ async fn scan_programs(slaves: &SlaveList) -> (usize, usize) {
 
 /// Tanlangan xonaga (Hammasi — hammaga). Nazorat/imtihon holati ham o'sha xona(lar)ga yoziladi.
 /// Master'ning o'ziga yuborilmaydi (unda `apply_on_master*` bilan bajariladi).
+/// Tanlangan xonadagi (onlayn) har bir kompyuterda O'ZINING nomi/raqami katta chiqadi
+async fn identify_all(s: &SlaveList, self_ip: &str) -> (usize, usize) {
+    let mip = rooms::master();
+    let jobs: Vec<(String, SlaveCommand)> = {
+        let map = s.lock().unwrap();
+        map.keys()
+            .filter(|ip| **ip != mip && rooms::in_selection(ip) && events::online(ip, &mip))
+            .map(|ip| (ip.clone(), identify_cmd(&pc_label(&map, self_ip, ip), ip)))
+            .collect()
+    };
+    let total = jobs.len();
+    let mut set = tokio::task::JoinSet::new();
+    for (ip, c) in jobs { set.spawn(async move { send_cmd(&ip, &c).await }); }
+    let mut ok_n = 0usize;
+    while let Some(r) = set.join_next().await { if let Ok(true) = r { ok_n += 1; } }
+    (ok_n, total)
+}
+
 async fn broadcast(c: &SlaveCommand, s: &SlaveList) -> (usize, usize) {
     broadcast_to(c, s, true).await
 }
@@ -1033,7 +1099,7 @@ fn apply_on_master(cmd: &SlaveCommand, st: &AppState) {
 
     // Master SYSTEM (0-sessiya) da ishlasa: oyna, ovoz va klaviatura bloki ekran oldida emas.
     // Bunday buyruqlar shu kompyuterdagi Slave'ga (Helper orqali) yuboriladi; Slave yo'q bo'lsa — bajarilmaydi.
-    let gui = matches!(action, "block_input_on" | "block_input_off" | "mute" | "unmute" | "volume" | "message");
+    let gui = matches!(action, "block_input_on" | "block_input_off" | "mute" | "unmute" | "volume" | "message" | "identify");
     if gui && in_session_zero() {
         let ip = st.config.self_ip.clone();
         let c = cmd.clone();
@@ -1078,6 +1144,41 @@ async fn handle_message(
         _ => return Ok(()) 
     }
     if let Some(f) = &msg.from { if f.is_bot { return Ok(()); } }
+
+    // DASTURLAR QIDIRUVI: "🔎 Nom bo'yicha qidirish" bosilgandan keyin yozilgan matn — qidiruv so'rovi
+    if let Some(text) = msg.text() {
+        let waiting = {
+            let mut g = app_search().lock().unwrap();
+            match *g {
+                Some((c, m, t0)) if c == cid && t0.elapsed().as_secs() < APP_SEARCH_WAIT_SECS => Some(m),
+                Some(_) => { *g = None; None }
+                None => None,
+            }
+        };
+        if let (Some(menu_msg), false) = (waiting, text.starts_with('/')) {
+            let q = text.trim().to_string();
+            *app_filter().lock().unwrap() = q.clone();
+            // vaqtni yangilaymiz — keyingi harflar ham qidiruvga tushsin
+            *app_search().lock().unwrap() = Some((cid, menu_msg, std::time::Instant::now()));
+            let _ = bot.delete_message(cid, msg.id).await;
+            let progs = load_program_list();
+            let n = progs.iter().filter(|p| {
+                let ql = q.to_lowercase();
+                p.to_lowercase().contains(&ql) || nice_name(p).to_lowercase().contains(&ql)
+            }).count();
+            let kb = {
+                let w = wl.lock().unwrap();
+                apps_keyboard(&progs, &w)
+            };
+            let head = if n == 0 {
+                format!("🔎 «{}» — hech narsa topilmadi.\nBoshqa nom yozing yoki ✖ Tozalash.", q)
+            } else {
+                format!("🔎 «{}» — {} ta topildi\n✅ — ruxsat, 🚫 — blok. Yana yozsangiz, qidiruv yangilanadi.", q, n)
+            };
+            let _ = bot.edit_message_text(cid, menu_msg, head).reply_markup(kb).await;
+            return Ok(());
+        }
+    }
 
     // SLAVE.EXE UPLOAD
     if let Some(doc) = msg.document() {
@@ -1360,6 +1461,10 @@ async fn handle_callback(
     let confirmed = data.starts_with("ok:");
     let data_owned = data.strip_prefix("ok:").unwrap_or(data).to_string();
     let data: &str = data_owned.as_str();
+    // Dasturlar menyusidan chiqilsa, qidiruv matnini kutish to'xtaydi (oddiy yozuvlar qidiruvga tushmasin)
+    if !(data.starts_with("t:") || data.starts_with("apps:") || data.starts_with("bulk:")) {
+        *app_search().lock().unwrap() = None;
+    }
     {
         let q: Vec<&str> = data.split(':').collect();
         let act = if q.len() >= 2 && q[0] == "all" { Some(q[1]) }
@@ -1372,10 +1477,14 @@ async fn handle_callback(
                     "restart" => "\u{1F504} QAYTA YOQISH",
                     _ => "\u{1F9F9} TOZALASH (fayllar o'chadi!)",
                 };
-                let target = if q[0] == "all" { "HAMMA kompyuter".to_string() } else { q[1].to_string() };
+                let target = if q[0] == "all" { "HAMMA kompyuter".to_string() } else {
+                    let nm = { let map = slaves.lock().unwrap(); pc_label(&map, &config.self_ip, q[1]) };
+                    format!("{} ({})", html_escape(&nm), q[1])
+                };
+                let back = if q[0] == "all" { "menu:computers".to_string() } else { format!("pc:{}", q[1]) };
                 let kb = InlineKeyboardMarkup::new(vec![vec![
                     InlineKeyboardButton::callback("\u{2705} Ha", format!("ok:{}", data)),
-                    InlineKeyboardButton::callback("\u{274C} Yo'q", "menu:computers"),
+                    InlineKeyboardButton::callback("\u{274C} Yo'q", back),
                 ]]);
                 let _ = bot.edit_message_text(chat_id, msg_id,
                     format!("\u{26A0}\u{FE0F} <b>{}</b>\n<code>{}</code>\n\nTasdiqlaysizmi?", what, target))
@@ -1446,7 +1555,14 @@ async fn handle_callback(
                 InputMedia::Photo(InputMediaPhoto::new(InputFile::memory(j.clone()).file_name("ekran.jpg"))
                     .caption(pc_label(&map, &config.self_ip, ip)))
             }).collect();
-            let _ = bot.send_media_group(chat_id, media).await;
+            if chunk.len() == 1 {
+                // Telegram media guruhi kamida 2 ta rasm talab qiladi
+                let (ip, j) = &chunk[0];
+                let _ = bot.send_photo(chat_id, InputFile::memory(j.clone()).file_name("ekran.jpg"))
+                    .caption(pc_label(&map, &config.self_ip, ip)).await;
+            } else {
+                let _ = bot.send_media_group(chat_id, media).await;
+            }
         }
         let missed = ips.len() - shots.len();
         let _ = bot.send_message(chat_id, if missed > 0 {
@@ -1681,7 +1797,29 @@ async fn handle_callback(
                 .parse_mode(ParseMode::Html).reply_markup(kb).await;
             return Ok(());
         }
+        "apps:find" => {
+            *app_search().lock().unwrap() = Some((chat_id, msg_id, std::time::Instant::now()));
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                "🔎 Dastur nomini yozing (masalan: chr, word, tel).\nHar bir yangi yozuv ro'yxatni qayta saralaydi.")
+                .reply_markup(InlineKeyboardMarkup::new(vec![vec![
+                    InlineKeyboardButton::callback("❌ Bekor qilish", "apps:clear")]])).await;
+            return Ok(());
+        }
+        "apps:clear" => {
+            app_filter().lock().unwrap().clear();
+            *app_search().lock().unwrap() = None;
+            let kb = {
+                let w = wl.lock().unwrap();
+                apps_keyboard(&load_program_list(), &w)
+            };
+            let _ = bot.edit_message_text(chat_id, msg_id,
+                "📋 Dasturlar\n\n✅ — ruxsat berilgan, 🚫 — bloklangan.\nO'zgartirish uchun bosing.")
+                .reply_markup(kb).await;
+            return Ok(());
+        }
         "apps:scan" => {
+            app_filter().lock().unwrap().clear();
+            *app_search().lock().unwrap() = None;
             let _ = bot.edit_message_text(chat_id, msg_id,
                 "🔍 Kompyuterlardagi dasturlar qidirilmoqda... (30 soniyagacha)").await;
             let (ok, fail) = scan_programs(slaves).await;
@@ -1701,6 +1839,8 @@ let progs = load_program_list();
             return Ok(());
         }
         "menu:apps" => {
+            app_filter().lock().unwrap().clear();
+            *app_search().lock().unwrap() = None;
             let kb = {
                 let w = wl.lock().unwrap();
                 apps_keyboard(&load_program_list(), &w)
@@ -1774,6 +1914,29 @@ let progs = load_program_list();
         return Ok(());
     }
 
+
+    // KOMPYUTER RAQAMI: o'sha kompyuter ekranida katta yozuv
+    if data == "idn:all" {
+        let (ok, total) = identify_all(&slaves, &config.self_ip).await;
+        let _ = bot.send_message(chat_id, format!(
+            "🔢 Raqamlar ko'rsatildi — 🏫 {}: {} / {} ta kompyuter (15 soniya).",
+            rooms::label(rooms::selected()), ok, total)).await;
+        return Ok(());
+    }
+    if let Some(ip) = data.strip_prefix("idn:") {
+        let name = {
+            let map = slaves.lock().unwrap();
+            pc_label(&map, &config.self_ip, ip)
+        };
+        let cmd = identify_cmd(&name, ip);
+        let ok = send_cmd(ip, &cmd).await;
+        let _ = bot.send_message(chat_id, if ok {
+            format!("🔢 {} — ekranida raqam ko'rsatildi (15 soniya).", name)
+        } else {
+            format!("⚠️ {} javob bermadi.", name)
+        }).reply_markup(cmd_result_keyboard(ip)).await;
+        return Ok(());
+    }
 
     // EKRAN RASMI
     if let Some(ip) = data.strip_prefix("shot:") {
@@ -1942,8 +2105,12 @@ let p: Vec<&str> = data.split(':').collect();
 
     // DASTUR RUXSAT/BLOKLASH
     if p.len() >= 3 && p[0] == "t" {
-        let program: String = match p[2].strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
-            Some(i) => match load_program_list().get(i) { Some(x) => x.clone(), None => return Ok(()) },
+        let program: String = match p[2].strip_prefix('#') {
+            Some(hx) => match u64::from_str_radix(hx, 16).ok()
+                .and_then(|h| load_program_list().into_iter().find(|x| prog_hash(x) == h)) {
+                Some(x) => x,
+                None => return Ok(()), // ro'yxat yangilangan — bu tugma eskirgan
+            },
             None => p[2..].join(":"),
         };
         let cmd = SlaveCommand {

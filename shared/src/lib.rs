@@ -658,6 +658,106 @@ pub fn show_teacher_message(text: &str) {
 }
 
 // =============================================
+// KOMPYUTER RAQAMI: butun ekranda katta yozuv (o'qituvchi qaysi kompyuter ekanini ko'radi)
+// =============================================
+static BIG_TEXT: Mutex<String> = Mutex::new(String::new());
+
+unsafe extern "system" fn big_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use windows::Win32::Graphics::Gdi as gdi;
+    use windows::Win32::UI::WindowsAndMessaging as wm;
+    match msg {
+        wm::WM_PAINT => {
+            let mut ps = gdi::PAINTSTRUCT::default();
+            let dc = gdi::BeginPaint(hwnd, &mut ps);
+            let mut rc = windows::Win32::Foundation::RECT::default();
+            let _ = wm::GetClientRect(hwnd, &mut rc);
+            let bg = gdi::CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00402010)); // to'q ko'k (BGR)
+            gdi::FillRect(dc, &rc, bg);
+            let _ = gdi::DeleteObject(bg);
+            gdi::SetBkMode(dc, gdi::TRANSPARENT);
+            gdi::SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FFFFFF));
+            let text = BIG_TEXT.lock().unwrap().clone();
+            let mut lines = text.lines();
+            let first = lines.next().unwrap_or("").to_string();
+            let rest: Vec<&str> = lines.collect();
+            let h = rc.bottom - rc.top;
+            let face: Vec<u16> = "Segoe UI".encode_utf16().chain(std::iter::once(0)).collect();
+            // Katta yozuv: ekran balandligining ~45%, uzun nom bo'lsa kichrayadi
+            let len = first.chars().count().max(1) as i32;
+            let w = rc.right - rc.left;
+            let mut fh = (h * 45) / 100;
+            let max_by_w = (w * 9 / 10) * 10 / (len * 6); // taxminan belgi eni = 0.6*balandlik
+            if fh * 6 / 10 * len > w * 9 / 10 { fh = max_by_w; }
+            let font = gdi::CreateFontW(fh, 0, 0, 0, 800, 0, 0, 0, 1, 0, 0, 5, 0, PCWSTR(face.as_ptr()));
+            let old = gdi::SelectObject(dc, font);
+            let mut r1 = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.top + h * 7 / 10 };
+            let mut t1: Vec<u16> = first.encode_utf16().collect();
+            gdi::DrawTextW(dc, &mut t1, &mut r1, gdi::DT_CENTER | gdi::DT_VCENTER | gdi::DT_SINGLELINE);
+            gdi::SelectObject(dc, old);
+            let _ = gdi::DeleteObject(font);
+            let small = gdi::CreateFontW(h / 14, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, PCWSTR(face.as_ptr()));
+            let old2 = gdi::SelectObject(dc, small);
+            let sub = if rest.is_empty() { String::new() } else { rest.join("   ") };
+            let mut r2 = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top + h * 7 / 10, right: rc.right, bottom: rc.bottom };
+            let mut t2: Vec<u16> = sub.encode_utf16().collect();
+            gdi::DrawTextW(dc, &mut t2, &mut r2, gdi::DT_CENTER | gdi::DT_TOP | gdi::DT_SINGLELINE);
+            gdi::SelectObject(dc, old2);
+            let _ = gdi::DeleteObject(small);
+            let _ = gdi::EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        wm::WM_TIMER | wm::WM_LBUTTONDOWN | wm::WM_KEYDOWN => {
+            let _ = wm::DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        wm::WM_DESTROY => { wm::PostQuitMessage(0); LRESULT(0) }
+        _ => wm::DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+/// Butun ekranda katta yozuv (birinchi qator — juda katta, qolganlari — kichik).
+/// `secs` soniyadan keyin yoki bosilganda yopiladi. Bloklamaydi.
+pub fn show_big_label(text: &str, secs: u32) {
+    let text = text.to_string();
+    let secs = secs.clamp(3, 60);
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::UI::WindowsAndMessaging as wm;
+        *BIG_TEXT.lock().unwrap() = text;
+        let hinst = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+        let cls: Vec<u16> = "CCBigLabel".encode_utf16().chain(std::iter::once(0)).collect();
+        let wc = wm::WNDCLASSW {
+            lpfnWndProc: Some(big_wnd_proc),
+            hInstance: HINSTANCE(hinst.0),
+            lpszClassName: PCWSTR(cls.as_ptr()),
+            hCursor: wm::LoadCursorW(None, wm::IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        wm::RegisterClassW(&wc); // ikkinchi marta xato qaytaradi — zarar yo'q
+        let x = wm::GetSystemMetrics(wm::SM_XVIRTUALSCREEN);
+        let y = wm::GetSystemMetrics(wm::SM_YVIRTUALSCREEN);
+        // Faqat asosiy monitor: raqam bitta ekranda katta ko'rinsin
+        let w = wm::GetSystemMetrics(wm::SM_CXSCREEN);
+        let h = wm::GetSystemMetrics(wm::SM_CYSCREEN);
+        let _ = (x, y);
+        let title: Vec<u16> = "Classroom Control".encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = wm::CreateWindowExW(
+            wm::WS_EX_TOPMOST | wm::WS_EX_TOOLWINDOW,
+            PCWSTR(cls.as_ptr()), PCWSTR(title.as_ptr()),
+            wm::WS_POPUP | wm::WS_VISIBLE,
+            0, 0, w, h, None, None, HINSTANCE(hinst.0), None);
+        if hwnd.0 == 0 { write_log("Raqam oynasi ochilmadi"); return; }
+        let _ = wm::SetForegroundWindow(hwnd);
+        SetTimer(hwnd, 1, secs * 1000, None);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, HWND(0), 0, 0).as_bool() {
+            let _ = wm::TranslateMessage(&msg);
+            wm::DispatchMessageW(&msg);
+        }
+        write_log("Kompyuter raqami ko'rsatildi");
+    });
+}
+
+// =============================================
 // EKRAN RASMI
 // =============================================
 static DPI_ONCE: std::sync::Once = std::sync::Once::new();
@@ -2478,6 +2578,10 @@ pub fn apply_command(
         "unmute" => { if let Err(e) = set_mute(false) { write_log(&format!("Unmute xato: {}", e)); } },
         "block_input_on" => { save_block_flag(true); let _ = block_input_permanent(); },
         "block_input_off" => { save_block_flag(false); let _ = unblock_input(); },
+        "identify" => {
+            let t = cmd.program.clone().unwrap_or_default();
+            if !t.trim().is_empty() { show_big_label(&t, cmd.value.unwrap_or(15) as u32); }
+        }
         "message" => {
             let t = cmd.program.clone().unwrap_or_default();
             if !t.trim().is_empty() { std::thread::spawn(move || show_teacher_message(&t)); }
